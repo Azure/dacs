@@ -44,6 +44,13 @@ inline ResponseCode TranslateResponseCode(UploadResponse_Result uploadResponseCo
     return eResponseCode;
 }
 //---------------------------------------------------------------------------------------------------------------------
+bool ReadFileData(IConnection& clientConnection,
+                  const cache::UploadRequest& uploadRequest,
+                  const std::string& strTempFileName,
+                  ResponseCode& eResponseCode,
+                  cache::UploadResponse& uploadResponse,
+                  uint64_t& totalRead);
+//---------------------------------------------------------------------------------------------------------------------
 bool UploadFile(IConnection& clientConnection,
                 const cache::UploadRequest& uploadRequest,
                 enum ResponseCode& eResponseCode,

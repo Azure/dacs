@@ -12,15 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "prometheus/counter.h"
-#include "prometheus/exposer.h"
-#include "prometheus/gauge.h"
-#include "prometheus/histogram.h"
-#include "prometheus/registry.h"
+#pragma once
+
 #include "cache.pb.h"
 #include "ResponseCode.h"
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 
 using namespace cache;   
+
+enum class Transport { Tcp = 0, Ib = 1, Count = 2 };
+
+// Per-request latency breakdown (ms); each field is set only when a valid measurement exists.
+struct RequestTiming
+{
+    std::optional<double> totalMs;
+    std::optional<double> queuingMs;
+    std::optional<double> transferMs;
+    std::optional<double> diskReadMs;
+    std::optional<double> diskWriteMs;
+};
+
 class Metrics {
     
     public:
@@ -28,10 +41,8 @@ class Metrics {
         static void Init();
         static void IncrementActiveConnections();
         static void DecrementActiveConnections();
-        static void RegisterRequest(enum Request::TypeCase eRequestType,
-                                           enum ResponseCode eResponseCode,
-                                           double dLatency,
-                                           std::size_t nBytes);
+        static void RegisterRequest(Transport transport, Request::TypeCase requestType,
+                                    ResponseCode responseCode, std::size_t fileSize, const RequestTiming& timing);
         static void UpdateCacheSize(std::size_t nBytes);
         static void SetListenBacklogMax(std::size_t backlog);
         static void IncrementAcceptQueueOverflows(uint64_t delta);

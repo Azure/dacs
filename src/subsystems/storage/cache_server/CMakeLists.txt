@@ -94,6 +94,7 @@ add_dependencies(${CACHE_SERVER_EXEC}
 
 target_link_libraries(CacheServer 
     StorageCommon
+    StorageMetrics
     CacheProto
     storage_utils
     xxhash
@@ -150,6 +151,7 @@ add_dependencies(CacheServerUnitTests
 
 target_link_libraries(CacheServerUnitTests
         StorageCommon
+        StorageMetrics
         CacheProto
         pthread
         ibverbs

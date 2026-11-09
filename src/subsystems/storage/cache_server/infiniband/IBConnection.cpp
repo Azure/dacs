@@ -20,9 +20,11 @@
 using namespace ibutils;
 using namespace std;
 //---------------------------------------------------------------------------------------------------------------------
-IBConnection::IBConnection(shared_ibv_qp qp, char* buffer, uint32_t mrKey, int bytesReceived, uint64_t sendWrId)
+IBConnection::IBConnection(shared_ibv_qp qp, char* buffer, uint32_t mrKey, int bytesReceived, uint64_t sendWrId,
+                           IBRequestTracker& requestTracker, IBRequestTracker::RequestState& requestMetrics)
 : m_qp(qp), m_buffer(buffer), m_mrKey(mrKey), m_nDataReadFromRemote(bytesReceived),
-    m_readOffset(0), m_writeOffset(0), m_sendAttempted(false), m_responseSendPosted(false), m_sendWrId(sendWrId)
+    m_readOffset(0), m_writeOffset(0), m_sendAttempted(false), m_sendWrId(sendWrId),
+    m_requestTracker(requestTracker), m_requestMetrics(requestMetrics)
 {
 }
 //---------------------------------------------------------------------------------------------------------------------
@@ -67,6 +69,7 @@ bool IBConnection::FinalizeWrite()
     wr.opcode     = IBV_WR_SEND;
     wr.send_flags = IBV_SEND_SIGNALED | IBV_SEND_SOLICITED;
     struct ibv_send_wr* bad_wr = nullptr;
+    m_requestTracker.RecordRequestResponseSendStart(m_requestMetrics, reinterpret_cast<uint64_t>(m_buffer));
     int rc = ibv_post_send(m_qp.get(), &wr, &bad_wr);
     if (rc != 0)
     {
@@ -148,6 +151,7 @@ bool IBConnection::Sendfile(int fileFd, uint64_t fileStartOffset, uint64_t total
     }
 
     uint64_t totalRead = 0;
+    const auto diskReadStart = std::chrono::steady_clock::now();
     while (totalRead < totalLength)
     {        
         const size_t remaining = static_cast<size_t>(totalLength - totalRead);
@@ -161,6 +165,7 @@ bool IBConnection::Sendfile(int fileFd, uint64_t fileStartOffset, uint64_t total
         }
         totalRead += static_cast<uint64_t>(readBytes);
     }
+    AddDiskReadDuration(std::chrono::steady_clock::now() - diskReadStart);
     m_writeOffset += totalRead;
     return FinalizeWrite();
 }
@@ -179,6 +184,7 @@ bool IBConnection::Recvfile(int fileFd, uint64_t totalLength)
         return false;
     }
 
+    const auto diskWriteStart = std::chrono::steady_clock::now();
     while (totalWritten < totalLength)
     {
         uint64_t toWrite = std::min(MAX_WRITE_CHUNK, totalLength - totalWritten);
@@ -208,11 +214,35 @@ bool IBConnection::Recvfile(int fileFd, uint64_t totalLength)
         totalWritten += static_cast<uint64_t>(w);
     }
 
+    if (totalLength > 0)
+    {
+        AddDiskWriteDuration(std::chrono::steady_clock::now() - diskWriteStart);
+    }
     return true;
 }
 //---------------------------------------------------------------------------------------------------------------------
 int IBConnection::GetId()
 {
     return static_cast<int>(m_qp->qp_num);
+}
+//---------------------------------------------------------------------------------------------------------------------
+void IBConnection::AddDiskReadDuration(std::chrono::steady_clock::duration duration)
+{
+    m_requestMetrics.RecordRequestDiskReadDuration(duration);
+}
+//---------------------------------------------------------------------------------------------------------------------
+std::optional<std::chrono::steady_clock::duration> IBConnection::GetDiskReadDuration() const
+{
+    return m_requestMetrics.GetRequestDiskReadDuration();
+}
+//---------------------------------------------------------------------------------------------------------------------
+void IBConnection::AddDiskWriteDuration(std::chrono::steady_clock::duration duration)
+{
+    m_requestMetrics.RecordRequestDiskWriteDuration(duration);
+}
+//---------------------------------------------------------------------------------------------------------------------
+std::optional<std::chrono::steady_clock::duration> IBConnection::GetDiskWriteDuration() const
+{
+    return m_requestMetrics.GetRequestDiskWriteDuration();
 }
 //---------------------------------------------------------------------------------------------------------------------

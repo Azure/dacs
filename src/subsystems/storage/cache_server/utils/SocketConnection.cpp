@@ -66,6 +66,7 @@ bool SocketConnection::Sendfile(int fileFd, uint64_t fileStartOffset, uint64_t t
 {
     // loop to serve entire file
     uint64_t totalWritten = 0;
+    const auto transferStart = std::chrono::steady_clock::now();
     while (totalWritten < totalLength)
     {
         const uint64_t nextOffset = fileStartOffset + totalWritten;
@@ -91,7 +92,13 @@ bool SocketConnection::Sendfile(int fileFd, uint64_t fileStartOffset, uint64_t t
 
         totalWritten += static_cast<uint64_t>(written);
     }
+    m_transferDuration = std::chrono::steady_clock::now() - transferStart;
     return true;
+}
+//---------------------------------------------------------------------------------------------------------------------
+std::optional<std::chrono::steady_clock::duration> SocketConnection::GetLastTransferDuration() const
+{
+    return m_transferDuration;
 }
 //---------------------------------------------------------------------------------------------------------------------
 bool SocketConnection::Recvfile(int fileFd, uint64_t totalLength)
@@ -152,6 +159,7 @@ bool SocketConnection::Recvfile(int fileFd, uint64_t totalLength)
         }
 
         // splice: pipe -> file (kernel-space)
+        const auto diskWriteStart = std::chrono::steady_clock::now();
         ssize_t nWritten = 0;
         while (nWritten < nSpliced)
         {
@@ -184,6 +192,7 @@ bool SocketConnection::Recvfile(int fileFd, uint64_t totalLength)
             break;
         }
 
+        AddDiskWriteDuration(std::chrono::steady_clock::now() - diskWriteStart);
         totalReceived += static_cast<uint64_t>(nSpliced);
     }
 

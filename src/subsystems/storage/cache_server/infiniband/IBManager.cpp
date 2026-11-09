@@ -315,8 +315,13 @@ void IBManager::IBListenerThread()
                     ibv_wc_status_str(wc.status), wc.vendor_err, bufferAddr, wc.qp_num);
 
                 // wc.opcode is not reliable for failed or flushed completions, so use the WR ID tag.
-                if (!isSendCompletion)
+                if (isSendCompletion)
                 {
+                    m_requestTracker.RecordRequestResponseSendCompletion(bufferAddr, false);
+                }
+                else
+                {
+                    // For RECV errors the buffer was consumed from the SRQ — mark it available.
                     MarkBufferRemovedFromSRQ(bufferAddr);
                 }
 
@@ -345,6 +350,7 @@ void IBManager::IBListenerThread()
             {
                 // We can reclaim the buffer
                 LOG_DEBUG("Received send completion: qp={} addr={}", wc.qp_num, bufferAddr);
+                m_requestTracker.RecordRequestResponseSendCompletion(bufferAddr, true);
                 PostWrToSRQ(bufferAddr);
                 continue;
             }
@@ -357,6 +363,8 @@ void IBManager::IBListenerThread()
 
             LOG_DEBUG("Received receive work request addr={} qp={}", bufferAddr, wc.qp_num);
 
+            IBRequestTracker::RequestState requestMetrics;
+
             // Buffer consumed from SRQ — mark as available so it can be re-posted after processing.
             MarkBufferRemovedFromSRQ(bufferAddr);
 
@@ -366,7 +374,8 @@ void IBManager::IBListenerThread()
             // Allocate handler to process this work request
             {
                 lock_guard lock(m_mutexIBRequestQ);
-                m_ibRequestQueue.push(wc);
+                requestMetrics.RecordRequestEnqueue();
+                m_ibRequestQueue.push({wc, std::move(requestMetrics)});
             }
             m_cvQueue.notify_one();
         } while (nEvents > 0);
@@ -385,10 +394,10 @@ void IBManager::RequestHandlerThread()
                 return this->m_ibRequestQueue.size() > 0;
             });
 
-        ibv_wc wc{};
+        QueuedRequest queued{};
         if (m_ibRequestQueue.size() > 0)
         {
-            wc = m_ibRequestQueue.front();
+            queued = m_ibRequestQueue.front();
             m_ibRequestQueue.pop();
         }
         else
@@ -398,13 +407,15 @@ void IBManager::RequestHandlerThread()
         }
 
         lock.unlock();
-        ProcessRequest(wc);
+        queued.metrics.RecordRequestDequeue();
+        ProcessRequest(std::move(queued));
     }
     LOG_INFO("Shutdown RequestHandlerThread");
 }
 //---------------------------------------------------------------------------------------------------------------------
-void IBManager::ProcessRequest(const ibv_wc& wc)
+void IBManager::ProcessRequest(QueuedRequest request)
 {
+    const auto& wc = request.wc;
     LOG_DEBUG("Handle receive request qp={}, addr={}, bytes={}", wc.qp_num, wc.wr_id, wc.byte_len);
     shared_ibv_qp qp = m_qpManager->FindQP(wc.qp_num);
     if (!qp)
@@ -417,13 +428,14 @@ void IBManager::ProcessRequest(const ibv_wc& wc)
     }
 
     Metrics::IncrementActiveConnections();
-    auto start_time = std::chrono::steady_clock::now();
+    request.metrics.RecordRequestProcessingStart();
 
     const int bufferIndex = BufferIndex(wc.wr_id);
     if (bufferIndex < 0 || !IsValidIBBufferIndex(static_cast<uint32_t>(bufferIndex), m_receiveBufferCount))
     {
         LOG_CRITICAL("Received request with invalid buffer address={} qp={}", wc.wr_id, wc.qp_num);
         Metrics::DecrementActiveConnections();
+        m_requestTracker.RecordRequestProcessingCompletion(request.metrics, false);
         return;
     }
 
@@ -431,11 +443,13 @@ void IBManager::ProcessRequest(const ibv_wc& wc)
         reinterpret_cast<char*>(wc.wr_id),
         m_ibDevice.mrBuffer->lkey,
         static_cast<int>(wc.byte_len),
-        MakeIBSendWrId(static_cast<uint32_t>(bufferIndex)));
-    Request::TypeCase eRequestType = Request::TypeCase::TYPE_NOT_SET;
-    ResponseCode eResponseCode = ResponseCode::SUCCESS;
-    std::size_t nFileSize = 0;
-    bool bRet = HandleRequest(ibConnection, eRequestType, eResponseCode, nFileSize);
+        MakeIBSendWrId(static_cast<uint32_t>(bufferIndex)),
+        m_requestTracker, request.metrics);
+    bool bRet = HandleRequest(
+        ibConnection, request.metrics.requestType, request.metrics.responseCode, request.metrics.fileSize);
+
+    m_requestTracker.RecordRequestProcessingCompletion(request.metrics, ibConnection.WasResponseSendPosted());
+
     if (bRet)
     {
         LOG_DEBUG("Processed request successfully. qp={}, addr={}", wc.qp_num, wc.wr_id);
@@ -465,10 +479,6 @@ void IBManager::ProcessRequest(const ibv_wc& wc)
         m_qpManager->DeleteQP(qp->qp_num);
     }
 
-    auto end_time = std::chrono::steady_clock::now();
-    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
-    Metrics::RegisterRequest(
-        eRequestType, eResponseCode, static_cast<double>(duration.count()), nFileSize);
     Metrics::DecrementActiveConnections();
 }
 //---------------------------------------------------------------------------------------------------------------------

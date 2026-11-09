@@ -17,6 +17,7 @@
 #include "IBConstants.h"
 #include "IConnection.h"
 #include "IBUtils.h"
+#include "IBRequestTracker.h"
 #include <stdint.h>
 #include <infiniband/verbs.h>
 //---------------------------------------------------------------------------------------------------------------------
@@ -28,40 +29,43 @@ class IBConnection : public IConnection
             char* buffer,
             uint32_t mrKey,
             int bytesReceived,
-            uint64_t sendWrId);
-        ~IBConnection();
+            uint64_t sendWrId,
+            IBRequestTracker& requestTracker,
+            IBRequestTracker::RequestState& requestMetrics);
+        ~IBConnection() override;
 
         int Read(
             /*[out]*/ char* buffer,
-            /*[in ]*/ int size
-            );
+            /*[in ]*/ int size) override;
 
         int Write(
             /*[in ] */ char* buffer,
-            /*[in ] */ int size
-            );
+            /*[in ] */ int size) override;
 
         int WriteFinal(
             /*[in ] */ char* buffer,
-            /*[in ] */ int size
-            );
+            /*[in ] */ int size) override;
 
         bool Sendfile(
             /*[in ]*/ int fileFd,
             /*[in ]*/ uint64_t fileStartOffset,
-            /*[in ]*/ uint64_t totalLength
-            );
+            /*[in ]*/ uint64_t totalLength) override;
 
         bool Recvfile(
             /*[in ]*/ int fileFd,
-            /*[in ]*/ uint64_t totalLength
-            );
+            /*[in ]*/ uint64_t totalLength) override;
 
         bool WasResponseSendPosted() const;
 
-        int GetId();
+        int GetId() override;
 
-    private:
+        void AddDiskReadDuration(std::chrono::steady_clock::duration duration) override;
+        std::optional<std::chrono::steady_clock::duration> GetDiskReadDuration() const override;
+
+        void AddDiskWriteDuration(std::chrono::steady_clock::duration duration) override;
+        std::optional<std::chrono::steady_clock::duration> GetDiskWriteDuration() const override;
+
+      private:
         bool FinalizeWrite();
 
     private:
@@ -89,10 +93,11 @@ class IBConnection : public IConnection
         // Flag to ensure we attempt to send only once after all data is written into the buffer
         bool m_sendAttempted;
 
-        // Whether the response buffer was successfully handed to the QP send queue
-        bool m_responseSendPosted;
-
         // Work request identifier encoding this buffer's index and SEND operation type
         const uint64_t m_sendWrId;
+
+        bool m_responseSendPosted = false;
+        IBRequestTracker& m_requestTracker;
+        IBRequestTracker::RequestState& m_requestMetrics;
 };
 //---------------------------------------------------------------------------------------------------------------------

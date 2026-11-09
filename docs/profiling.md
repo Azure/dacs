@@ -82,6 +82,56 @@ perf-results/server/
 
 The flamegraph shows where the process spends CPU cycles. Wide stacks = hot code paths.
 
+## Server request metrics
+
+CacheServer records these request metrics in both its Prometheus scrape endpoint
+and StorageMetrics:
+
+| Metric | Measurement |
+|--------|-------------|
+| `cache_server_request_counter` | Request outcomes by request type and transport |
+| `cache_server_successful_request_latency_ms` | IB enqueue through successful response SEND completion; TCP worker handling time |
+| `cache_server_download_request_size_bytes` | Successful download sizes |
+| `cache_server_upload_request_size_bytes` | Successful upload sizes |
+| `cache_server_successful_download_transfer_latency_ms` | TCP `sendfile` duration, or IB SEND post through successful SEND completion |
+| `cache_server_successful_download_queuing_latency_ms` | IB download enqueue-to-dequeue duration |
+| `cache_server_successful_download_disk_read_latency_ms` | IB download file-read duration |
+| `cache_server_successful_upload_queuing_latency_ms` | IB upload enqueue-to-dequeue duration |
+| `cache_server_successful_upload_disk_write_latency_ms` | Upload file-write time plus `fsync` when enabled, for TCP and IB, buffered or zero-copy |
+
+IB total latency includes queue wait and the gap between dequeue and processing
+start. It begins after receive completion when the request enters the handler
+queue, not when the client sends it. TCP timing is unchanged and does not measure
+pre-handler queue wait. Neither total is client-observed end-to-end latency.
+The separate queue histograms remain available for diagnosing waiting time.
+Missing enqueue timestamps suppress IB total-latency observations and produce a
+warning rather than silently reverting to processing-only latency.
+
+Upload disk-write time excludes network receive waits, file open/close, and
+rename. It includes file writes (or pipe-to-file splice calls), plus `fsync` when
+`CACHESERVER_FSYNC_ENABLED=true` (disabled by default).
+Empty or discarded uploads with no file writes do not produce disk-write samples.
+All latency values retain fractional milliseconds; missing timings are not
+recorded as zero. Failed requests do not emit successful size or latency
+observations, and IB observations require successful response SEND completion.
+Disk-write duration is captured in the immutable snapshot before posting that
+SEND, so completion does not depend on the worker returning.
+
+StorageMetrics receives the same observations and labels as Prometheus. Its
+logging backend aggregates histograms by metric name across observation labels;
+request counters retain totals for each label combination. Read/write phase
+histograms remain separate by name, but total-latency logs combine request types
+and transports. Use Prometheus or the optional OTLP backend for labelled latency
+distributions. This does not change the internal telemetry publishing configuration.
+
+StorageMetrics logging is enabled by default and flushes every 15 minutes.
+Configure `STORAGE_METRIC_LOGGING_ENABLED` and
+`STORAGE_METRIC_LOGGING_INTERVAL_MINS` to change that. OTLP export is disabled by
+default; `STORAGE_METRIC_OTEL_ENABLED=true` enables it. Optional OTLP settings are
+`STORAGE_METRIC_OTEL_ENDPOINT` (default `http://localhost:4318/v1/metrics`),
+`STORAGE_METRIC_OTEL_SERVICENAME` (default `dacs`), and
+`STORAGE_METRIC_OTEL_EXPORT_INTERVAL_MINS` (default `5`).
+
 ## Typical workflow
 
 ```bash

@@ -15,20 +15,24 @@
 // Unit tests for SocketConnection::Recvfile (splice zero-copy path) and
 // IBConnection::Recvfile / Read (IB buffered fallback path).
 //---------------------------------------------------------------------------------------------------------------------
-#include <gtest/gtest.h>
-#include "SocketConnection.h"
-#include "IBConnection.h"
-#include "IBConstants.h"
-#include "Logger.h"
-
+#include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <gtest/gtest.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+#include "ConfigUtils.h"
+#include "IBConnection.h"
+#include "IBConstants.h"
+#include "Logger.h"
+#include "SocketConnection.h"
+#include "UploadRequest.h"
 
 using namespace ibutils;
 
@@ -161,6 +165,8 @@ TEST_F(SocketConnectionRecvfileTest, HappyPath_SmallData)
     writer.join();
 
     EXPECT_TRUE(result);
+    ASSERT_TRUE(conn.GetDiskWriteDuration().has_value());
+    EXPECT_GE(conn.GetDiskWriteDuration()->count(), 0);
 
     auto contents = ReadFileContents(m_tempPath);
     ASSERT_EQ(contents.size(), payloadSize);
@@ -237,8 +243,139 @@ TEST_F(SocketConnectionRecvfileTest, ZeroLength)
 
     // Zero-length transfer should succeed immediately
     EXPECT_TRUE(result);
+    EXPECT_FALSE(conn.GetDiskWriteDuration().has_value());
 }
 
+TEST_F(SocketConnectionRecvfileTest, BufferedUploadExcludesNetworkReceiveTime)
+{
+    if (GetConfigEnvVar("CACHESERVER_USE_ZEROCOPY", false))
+    {
+        GTEST_SKIP() << "Requires the buffered socket upload path";
+    }
+
+    class TimedSocketConnection : public SocketConnection
+    {
+      public:
+        using SocketConnection::SocketConnection;
+
+        int Read(char* buffer, int size) override
+        {
+            const auto start = std::chrono::steady_clock::now();
+            const int result = SocketConnection::Read(buffer, size);
+            readDuration += std::chrono::steady_clock::now() - start;
+            return result;
+        }
+
+        std::chrono::steady_clock::duration readDuration{};
+    };
+
+    const std::string payload(4096, 'u');
+    int fileFd = CreateTempFile(m_tempPath);
+    ASSERT_GE(fileFd, 0);
+    close(fileFd);
+    TimedSocketConnection conn(m_sockpair[1]);
+    cache::UploadRequest request;
+    request.set_filename("buffered-upload-metrics");
+    request.set_filesize(payload.size());
+    cache::UploadResponse response;
+    ResponseCode code = ResponseCode::SUCCESS;
+    uint64_t totalRead = 0;
+
+    std::jthread writer(
+        [&]()
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            EXPECT_EQ(write(m_sockpair[0], payload.data(), payload.size()), static_cast<ssize_t>(payload.size()));
+        });
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_TRUE(ReadFileData(conn, request, m_tempPath, code, response, totalRead));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+
+    ASSERT_TRUE(conn.GetDiskWriteDuration().has_value());
+    EXPECT_GT(conn.readDuration.count(), 0);
+    EXPECT_GE(elapsed - *conn.GetDiskWriteDuration(), conn.readDuration);
+    EXPECT_EQ(totalRead, payload.size());
+    const auto contents = ReadFileContents(m_tempPath);
+    EXPECT_EQ(std::string(contents.begin(), contents.end()), payload);
+}
+
+TEST_F(SocketConnectionRecvfileTest, ZeroCopyUploadRespectsFsyncSetting)
+{
+    if (!GetConfigEnvVar("CACHESERVER_USE_ZEROCOPY", false))
+    {
+        GTEST_SKIP() << "Requires CACHESERVER_USE_ZEROCOPY=1";
+    }
+
+    class TimedSocketConnection : public SocketConnection
+    {
+      public:
+        using SocketConnection::SocketConnection;
+
+        bool Recvfile(int fileFd, uint64_t totalLength) override
+        {
+            const bool result = SocketConnection::Recvfile(fileFd, totalLength);
+            durationBeforeFsync = GetDiskWriteDuration();
+            return result;
+        }
+
+        std::optional<std::chrono::steady_clock::duration> durationBeforeFsync;
+    };
+
+    const std::string payload(4096, 's');
+    ASSERT_EQ(write(m_sockpair[0], payload.data(), payload.size()), static_cast<ssize_t>(payload.size()));
+    int fileFd = CreateTempFile(m_tempPath);
+    ASSERT_GE(fileFd, 0);
+    close(fileFd);
+    TimedSocketConnection conn(m_sockpair[1]);
+    cache::UploadRequest request;
+    request.set_filename("splice-upload-metrics");
+    request.set_filesize(payload.size());
+    cache::UploadResponse response;
+    ResponseCode code = ResponseCode::SUCCESS;
+    uint64_t totalRead = 0;
+
+    ASSERT_TRUE(ReadFileData(conn, request, m_tempPath, code, response, totalRead));
+    ASSERT_TRUE(conn.durationBeforeFsync.has_value());
+    ASSERT_TRUE(conn.GetDiskWriteDuration().has_value());
+    if (GetConfigEnvVar("CACHESERVER_FSYNC_ENABLED", false))
+    {
+        EXPECT_GT(*conn.GetDiskWriteDuration(), *conn.durationBeforeFsync);
+    }
+    else
+    {
+        EXPECT_EQ(*conn.GetDiskWriteDuration(), *conn.durationBeforeFsync);
+    }
+    EXPECT_EQ(totalRead, payload.size());
+    const auto contents = ReadFileContents(m_tempPath);
+    EXPECT_EQ(std::string(contents.begin(), contents.end()), payload);
+}
+
+TEST(ConnectionDiskReadTimingTest, AccumulatesFractionalDurationsAndDistinguishesMissingFromZero)
+{
+    SocketConnection socket(-1);
+    IConnection& conn = socket;
+    EXPECT_FALSE(conn.GetDiskReadDuration().has_value());
+    conn.AddDiskReadDuration(std::chrono::steady_clock::duration::zero());
+    ASSERT_TRUE(conn.GetDiskReadDuration().has_value());
+    EXPECT_EQ(*conn.GetDiskReadDuration(), std::chrono::steady_clock::duration::zero());
+    conn.AddDiskReadDuration(std::chrono::microseconds(125));
+    conn.AddDiskReadDuration(std::chrono::microseconds(250));
+    EXPECT_EQ(*conn.GetDiskReadDuration(), std::chrono::microseconds(375));
+    EXPECT_FALSE(conn.GetDiskWriteDuration().has_value());
+}
+
+TEST(ConnectionDiskWriteTimingTest, AccumulatesFractionalDurationsAndDistinguishesMissingFromZero)
+{
+    SocketConnection socket(-1);
+    IConnection& conn = socket;
+    EXPECT_FALSE(conn.GetDiskWriteDuration().has_value());
+    conn.AddDiskWriteDuration(std::chrono::steady_clock::duration::zero());
+    ASSERT_TRUE(conn.GetDiskWriteDuration().has_value());
+    EXPECT_EQ(*conn.GetDiskWriteDuration(), std::chrono::steady_clock::duration::zero());
+    conn.AddDiskWriteDuration(std::chrono::microseconds(125));
+    conn.AddDiskWriteDuration(std::chrono::microseconds(250));
+    EXPECT_EQ(*conn.GetDiskWriteDuration(), std::chrono::microseconds(375));
+}
 
 //=============================================================================
 // IBConnection::Recvfile tests (buffered fallback path)
@@ -246,8 +383,12 @@ TEST_F(SocketConnectionRecvfileTest, ZeroLength)
 class IBConnectionRecvfileTest : public ::testing::Test
 {
 protected:
+    IBRequestTracker m_requestTracker;
+    IBRequestTracker::RequestState m_requestMetrics;
+
     void SetUp() override
     {
+        m_requestMetrics.RecordRequestProcessingStart();
         m_tempPath = "/tmp/ib_recvfile_test_" + std::to_string(getpid());
         m_buffer.resize(IB_BUFFER_SIZE, 0);
     }
@@ -277,13 +418,15 @@ TEST_F(IBConnectionRecvfileTest, HappyPath_WriteToFile)
     // Unfortunately IBConnection takes shared_ibv_qp (shared_ptr with custom deleter).
     // We'll create a dummy one.
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, static_cast<int>(dataSize), TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, static_cast<int>(dataSize), TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     int fileFd = CreateTempFile(m_tempPath);
     bool result = conn.Recvfile(fileFd, dataSize);
     close(fileFd);
 
     EXPECT_TRUE(result);
+    ASSERT_TRUE(conn.GetDiskWriteDuration().has_value());
+    EXPECT_GE(conn.GetDiskWriteDuration()->count(), 0);
 
     auto contents = ReadFileContents(m_tempPath);
     ASSERT_EQ(contents.size(), dataSize);
@@ -305,7 +448,7 @@ TEST_F(IBConnectionRecvfileTest, HappyPath_LargeTransfer)
     }
 
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, static_cast<int>(dataSize), TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, static_cast<int>(dataSize), TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     int fileFd = CreateTempFile(m_tempPath);
     bool result = conn.Recvfile(fileFd, dataSize);
@@ -329,26 +472,106 @@ TEST_F(IBConnectionRecvfileTest, FailsWhenBufferTooSmall)
     }
 
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, bufferDataSize, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, bufferDataSize, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     int fileFd = CreateTempFile(m_tempPath);
     bool result = conn.Recvfile(fileFd, 200); // request more than available
     close(fileFd);
 
     EXPECT_FALSE(result);
+    EXPECT_FALSE(conn.GetDiskWriteDuration().has_value());
 }
 //---------------------------------------------------------------------------------------------------------------------
 // Verify: zero-length IB Recvfile is a valid no-op.
 TEST_F(IBConnectionRecvfileTest, ZeroLength)
 {
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 100, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 100, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     int fileFd = CreateTempFile(m_tempPath);
     bool result = conn.Recvfile(fileFd, 0);
     close(fileFd);
 
     EXPECT_TRUE(result);
+    EXPECT_FALSE(conn.GetDiskWriteDuration().has_value());
+}
+
+TEST_F(IBConnectionRecvfileTest, ZeroCopyUploadRespectsFsyncSetting)
+{
+    if (!GetConfigEnvVar("CACHESERVER_USE_ZEROCOPY_IB", true))
+    {
+        GTEST_SKIP() << "Requires CACHESERVER_USE_ZEROCOPY_IB=1";
+    }
+
+    class TimedIBConnection : public IBConnection
+    {
+      public:
+        using IBConnection::IBConnection;
+
+        bool Recvfile(int fileFd, uint64_t totalLength) override
+        {
+            const bool result = IBConnection::Recvfile(fileFd, totalLength);
+            durationBeforeFsync = GetDiskWriteDuration();
+            return result;
+        }
+
+        std::optional<std::chrono::steady_clock::duration> durationBeforeFsync;
+    };
+
+    constexpr size_t dataSize = 4096;
+    std::fill_n(m_buffer.begin(), dataSize, 'u');
+    int fileFd = CreateTempFile(m_tempPath);
+    ASSERT_GE(fileFd, 0);
+    close(fileFd);
+    TimedIBConnection conn(MakeDummyQp(),
+                           m_buffer.data(),
+                           0,
+                           static_cast<int>(dataSize),
+                           TEST_SEND_WR_ID,
+                           m_requestTracker,
+                           m_requestMetrics);
+    cache::UploadRequest request;
+    request.set_filename("ib-upload-metrics");
+    request.set_filesize(dataSize);
+    cache::UploadResponse response;
+    ResponseCode code = ResponseCode::SUCCESS;
+    uint64_t totalRead = 0;
+
+    ASSERT_TRUE(ReadFileData(conn, request, m_tempPath, code, response, totalRead));
+    ASSERT_TRUE(conn.durationBeforeFsync.has_value());
+    ASSERT_TRUE(conn.GetDiskWriteDuration().has_value());
+    if (GetConfigEnvVar("CACHESERVER_FSYNC_ENABLED", false))
+    {
+        EXPECT_GT(*conn.GetDiskWriteDuration(), *conn.durationBeforeFsync);
+    }
+    else
+    {
+        EXPECT_EQ(*conn.GetDiskWriteDuration(), *conn.durationBeforeFsync);
+    }
+    EXPECT_EQ(totalRead, dataSize);
+    EXPECT_EQ(ReadFileContents(m_tempPath), std::vector<char>(dataSize, 'u'));
+}
+
+TEST_F(IBConnectionRecvfileTest, DiscardedUploadDoesNotEmitDiskWriteTiming)
+{
+    constexpr size_t dataSize = 4096;
+    IBConnection conn(MakeDummyQp(),
+                      m_buffer.data(),
+                      0,
+                      static_cast<int>(dataSize),
+                      TEST_SEND_WR_ID,
+                      m_requestTracker,
+                      m_requestMetrics);
+    cache::UploadRequest request;
+    request.set_filename("discarded-upload-metrics");
+    request.set_filesize(dataSize);
+    cache::UploadResponse response;
+    ResponseCode code = ResponseCode::SUCCESS;
+    uint64_t totalRead = 0;
+
+    EXPECT_TRUE(ReadFileData(conn, request, "", code, response, totalRead));
+    EXPECT_EQ(totalRead, dataSize);
+    EXPECT_FALSE(conn.GetDiskWriteDuration().has_value());
 }
 
 //=============================================================================
@@ -357,8 +580,12 @@ TEST_F(IBConnectionRecvfileTest, ZeroLength)
 class IBConnectionReadTest : public ::testing::Test
 {
 protected:
+    IBRequestTracker m_requestTracker;
+    IBRequestTracker::RequestState m_requestMetrics;
+
     void SetUp() override
     {
+        m_requestMetrics.RecordRequestProcessingStart();
         m_buffer.resize(IB_BUFFER_SIZE, 0);
     }
 
@@ -375,7 +602,7 @@ TEST_F(IBConnectionReadTest, ReadExactBuffer)
     }
 
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, dataSize, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, dataSize, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     char out[256];
     int n = conn.Read(out, dataSize);
@@ -396,7 +623,7 @@ TEST_F(IBConnectionReadTest, ReadBeyondBuffer_ReturnsZero)
     }
 
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, dataSize, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, dataSize, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Read all data first
     char out[64];
@@ -418,7 +645,7 @@ TEST_F(IBConnectionReadTest, PartialReads)
     }
 
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, dataSize, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, dataSize, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Read in chunks of 30
     char out[100];
@@ -457,7 +684,7 @@ TEST_F(IBConnectionReadTest, PartialReads)
 TEST_F(IBConnectionReadTest, ZeroBytesReceived_ReadReturnsZero)
 {
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     char out[16];
     int n = conn.Read(out, 16);
@@ -470,8 +697,12 @@ TEST_F(IBConnectionReadTest, ZeroBytesReceived_ReadReturnsZero)
 class IBConnectionWriteTest : public ::testing::Test
 {
 protected:
+    IBRequestTracker m_requestTracker;
+    IBRequestTracker::RequestState m_requestMetrics;
+
     void SetUp() override
     {
+        m_requestMetrics.RecordRequestProcessingStart();
         fake_ib_server::InitContext();
         m_buffer.resize(IB_BUFFER_SIZE, 0);
     }
@@ -483,7 +714,7 @@ protected:
 TEST_F(IBConnectionWriteTest, Write_DataIntegrity_BytesAtCorrectOffset)
 {
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     const std::string data = "Hello, IB World!";
     int n = conn.Write(const_cast<char*>(data.data()), static_cast<int>(data.size()));
@@ -497,7 +728,7 @@ TEST_F(IBConnectionWriteTest, Write_DataIntegrity_BytesAtCorrectOffset)
 TEST_F(IBConnectionWriteTest, Write_MultipleWrites_DataAccumulatesCorrectly)
 {
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     const std::string part1 = "HEADER:";
     const std::string part2 = "DATA:12345";
@@ -513,7 +744,7 @@ TEST_F(IBConnectionWriteTest, Write_MultipleWrites_DataAccumulatesCorrectly)
 TEST_F(IBConnectionWriteTest, Write_ExceedsBufferSize_ReturnsError)
 {
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Fill to capacity, then try one more byte
     std::vector<char> fillData(IB_BUFFER_SIZE, 'X');
@@ -529,7 +760,7 @@ TEST_F(IBConnectionWriteTest, Write_ExceedsBufferSize_ReturnsError)
 TEST_F(IBConnectionWriteTest, Write_ZeroBytes_Succeeds)
 {
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     char dummy = 'x';
     int n = conn.Write(&dummy, 0);
@@ -540,7 +771,7 @@ TEST_F(IBConnectionWriteTest, Write_ZeroBytes_Succeeds)
 TEST_F(IBConnectionWriteTest, Write_NegativeSize_ReturnsError)
 {
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     char dummy = 'x';
     int n = conn.Write(&dummy, -1);
@@ -558,7 +789,7 @@ TEST_F(IBConnectionWriteTest, ReadAndWrite_UsesSameBuffer_NoOverlap)
     const std::string request = "GET /file.dat";
     memcpy(m_buffer.data(), request.data(), request.size());
 
-    IBConnection conn(dummyQp, m_buffer.data(), 0, static_cast<int>(request.size()), TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, static_cast<int>(request.size()), TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Read the request
     char readBuf[64] = {};
@@ -581,8 +812,12 @@ TEST_F(IBConnectionWriteTest, ReadAndWrite_UsesSameBuffer_NoOverlap)
 class IBConnectionSendfileTest : public ::testing::Test
 {
 protected:
+    IBRequestTracker m_requestTracker;
+    IBRequestTracker::RequestState m_requestMetrics;
+
     void SetUp() override
     {
+        m_requestMetrics.RecordRequestProcessingStart();
         m_buffer.resize(IB_BUFFER_SIZE, 0);
         m_tempPath = "/tmp/ib_sendfile_test_" + std::to_string(getpid());
     }
@@ -623,7 +858,7 @@ TEST_F(IBConnectionSendfileTest, HappyPath_SmallFile)
     int fd = CreateFileWithContent(fileContent);
 
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Write a header first (like the real protocol does)
     const std::string header = "response-header";
@@ -639,6 +874,9 @@ TEST_F(IBConnectionSendfileTest, HappyPath_SmallFile)
     // Verify buffer contents: header at offset 0, file data after
     EXPECT_EQ(0, memcmp(m_buffer.data(), header.data(), header.size()));
     EXPECT_EQ(0, memcmp(m_buffer.data() + header.size(), fileContent.data(), fileSize));
+    ASSERT_TRUE(conn.GetDiskReadDuration().has_value());
+    EXPECT_EQ(conn.GetDiskReadDuration(), m_requestMetrics.GetRequestDiskReadDuration());
+    EXPECT_FALSE(conn.GetDiskWriteDuration().has_value());
 }
 //---------------------------------------------------------------------------------------------------------------------
 // Verify: Sendfile with non-zero file offset reads from correct position.
@@ -652,7 +890,7 @@ TEST_F(IBConnectionSendfileTest, Sendfile_WithOffset)
     int fd = CreateFileWithContent(fileContent);
 
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     const uint64_t offset = 1024;
     const uint64_t length = 2048;
@@ -669,7 +907,7 @@ TEST_F(IBConnectionSendfileTest, Sendfile_WithOffset)
 TEST_F(IBConnectionSendfileTest, Sendfile_ExceedsBuffer_Fails)
 {
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Request more than buffer can hold
     bool result = conn.Sendfile(-1, 0, IB_BUFFER_SIZE + 1);
@@ -684,8 +922,12 @@ TEST_F(IBConnectionSendfileTest, Sendfile_ExceedsBuffer_Fails)
 class IBClientServerDataFlowTest : public ::testing::Test
 {
 protected:
+    IBRequestTracker m_requestTracker;
+    IBRequestTracker::RequestState m_requestMetrics;
+
     void SetUp() override
     {
+        m_requestMetrics.RecordRequestProcessingStart();
         m_serverBuffer.resize(IB_BUFFER_SIZE, 0);
     }
 
@@ -729,7 +971,7 @@ TEST_F(IBClientServerDataFlowTest, UploadProtocol_HeaderPlusData_ParsedCorrectly
 
     // Create server IBConnection as if data arrived via RDMA
     auto dummyQp = MakeDummyQp();
-    IBConnection serverConn(dummyQp, m_serverBuffer.data(), 0, static_cast<int>(offset), TEST_SEND_WR_ID);
+    IBConnection serverConn(dummyQp, m_serverBuffer.data(), 0, static_cast<int>(offset), TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // --- Server-side parsing (mirrors HandleRequest.cpp) ---
 
@@ -793,7 +1035,7 @@ TEST_F(IBClientServerDataFlowTest, UploadProtocol_LargeChunk_32MB)
     memcpy(m_serverBuffer.data() + 4 + protoSize, chunkData.data(), chunkSize);
 
     auto dummyQp = MakeDummyQp();
-    IBConnection serverConn(dummyQp, m_serverBuffer.data(), 0, static_cast<int>(totalWireSize), TEST_SEND_WR_ID);
+    IBConnection serverConn(dummyQp, m_serverBuffer.data(), 0, static_cast<int>(totalWireSize), TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Parse
     char meta[4];
@@ -827,7 +1069,7 @@ TEST_F(IBClientServerDataFlowTest, DownloadProtocol_ServerWriteThenSendfile)
 {
     // Simulate server building a download response: response header + file data
     auto dummyQp = MakeDummyQp();
-    IBConnection serverConn(dummyQp, m_serverBuffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection serverConn(dummyQp, m_serverBuffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Server writes response header
     const std::string responseHeader = "response:status=200,size=2048";
@@ -860,7 +1102,13 @@ TEST_F(IBClientServerDataFlowTest, RecvfileToFile_DataMatchesOriginal)
     memcpy(m_serverBuffer.data() + headerSize, originalData.data(), fileSize);
 
     auto dummyQp = MakeDummyQp();
-    IBConnection serverConn(dummyQp, m_serverBuffer.data(), 0, static_cast<int>(headerSize + fileSize), TEST_SEND_WR_ID);
+    IBConnection serverConn(dummyQp,
+                            m_serverBuffer.data(),
+                            0,
+                            static_cast<int>(headerSize + fileSize),
+                            TEST_SEND_WR_ID,
+                            m_requestTracker,
+                            m_requestMetrics);
 
     // Skip header
     char headerBuf[100];
@@ -895,21 +1143,37 @@ TEST_F(IBConnectionRecvfileTest, Recvfile_BadFileDescriptor_Fails)
     for (int i = 0; i < dataSize; i++) m_buffer[static_cast<size_t>(i)] = static_cast<char>(i);
 
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, dataSize, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, dataSize, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     bool result = conn.Recvfile(-1, dataSize);
     EXPECT_FALSE(result);
+}
+
+TEST_F(IBConnectionSendfileTest, Sendfile_ReadPastEnd_FailsWithoutRecordingDiskRead)
+{
+    const int fd = CreateFileWithContent({'d'});
+    auto dummyQp = MakeDummyQp();
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
+
+    const bool result = conn.Sendfile(fd, 0, 2);
+    close(fd);
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(conn.GetDiskReadDuration().has_value());
+    EXPECT_FALSE(m_requestMetrics.GetRequestDiskReadDuration().has_value());
+    EXPECT_FALSE(conn.WasResponseSendPosted());
 }
 
 TEST_F(IBConnectionSendfileTest, Sendfile_BadFileDescriptor_Fails)
 {
     // Read from an invalid fd should fail gracefully
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     // Size is within buffer limit, but fd is invalid → read() fails
     bool result = conn.Sendfile(-1, 0, 1024);
     EXPECT_FALSE(result);
+    EXPECT_FALSE(conn.GetDiskReadDuration().has_value());
 }
 
 TEST_F(IBConnectionWriteTest, WriteFinal_HappyPath)
@@ -917,7 +1181,7 @@ TEST_F(IBConnectionWriteTest, WriteFinal_HappyPath)
     // WriteFinal calls Write + FinalizeWrite. Verify data is written correctly.
     constexpr uint32_t bufferIndex = 7;
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, MakeIBSendWrId(bufferIndex));
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, MakeIBSendWrId(bufferIndex), m_requestTracker, m_requestMetrics);
 
     const std::string data = "response-payload";
     int n = conn.WriteFinal(const_cast<char*>(data.data()), static_cast<int>(data.size()));
@@ -950,7 +1214,7 @@ TEST_F(IBConnectionWriteTest, WriteFinal_PostSendFailure_DoesNotClaimBufferOwner
 {
     fake_ib_server::post_send_result = EIO;
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     const std::string data = "response-payload";
     int n = conn.WriteFinal(const_cast<char*>(data.data()), static_cast<int>(data.size()));
@@ -963,7 +1227,7 @@ TEST_F(IBConnectionWriteTest, WriteFinal_CalledTwice_SecondFails)
 {
     // FinalizeWrite sets m_sendAttempted, so a second WriteFinal must fail.
     auto dummyQp = MakeDummyQp();
-    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID);
+    IBConnection conn(dummyQp, m_buffer.data(), 0, 0, TEST_SEND_WR_ID, m_requestTracker, m_requestMetrics);
 
     const std::string data1 = "first";
     int n1 = conn.WriteFinal(const_cast<char*>(data1.data()), static_cast<int>(data1.size()));
