@@ -133,8 +133,8 @@ typedef struct
  *        when either field is missing or empty. Any other value defaults to CHECKSUM_METADATA_OPTIONAL.
  *        Partial downloads are not checksum validated.
  *
- * Initialization is one-shot: there is no Uninitialize(), and calling Initialize() again returns INTERNAL_ERROR
- * without changing any state. Re-calling it is not a way to update the server list.
+ * Initialization is one-shot until Shutdown() is called. Calling Initialize() again while initialized returns
+ * INTERNAL_ERROR without changing any state.
  *
  * The three discovery parameters were appended to this signature rather than exposed through a separate entry
  * point, so callers built against an earlier header must be recompiled.
@@ -165,6 +165,12 @@ CacheClientStatus Initialize(
     /*[in]   */ uint32_t nCacheServerDiscoveryIntervalInSeconds,
     /*[inopt]*/ const char* strCacheServerDiscoveryEndpoint,
     /*[in]   */ ChecksumMetadataPolicy checksumMetadataPolicy);
+//---------------------------------------------------------------------------------------------------------------------
+/**
+ * Waits for active C API calls and releases client connections and discovery resources.
+ * Process-wide and idempotent; coordinate all users before shutdown. Initialize() may be called again afterward.
+ */
+CacheClientStatus Shutdown(void);
 //---------------------------------------------------------------------------------------------------------------------
 /**
  * Uploads nLength bytes of data from pBuffer to the cache server and associates it with the key strCacheKey.
@@ -251,6 +257,18 @@ CacheClientStatus Download(
     /*[inout] */ uint64_t* nLength,
     /*[out]*/ Metadata* pMetadata,
     /*[in] */ const char* strEncryptionKey);
+//---------------------------------------------------------------------------------------------------------------------
+/**
+ * Same as Download(), starting at nStartOffset bytes within the cache entry.
+ * Nonzero offsets with encryption are unsupported. Partial downloads are not checksum validated.
+ */
+CacheClientStatus DownloadWithOffset(
+    /*[in]*/ const char* strCacheKey,
+    /*[out]*/ void* pBuffer,
+    /*[inout]*/ uint64_t* nLength,
+    /*[outopt]*/ Metadata* pMetadata,
+    /*[in] */ const char* strEncryptionKey,
+    /*[in]*/ uint64_t nStartOffset);
 //---------------------------------------------------------------------------------------------------------------------
 /**
  * Delete all keys belonging to the group strGroupId and their associated data and metadata from all cache servers.

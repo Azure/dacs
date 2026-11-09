@@ -559,6 +559,22 @@ TEST(CacheClientPublicApiTests, InitializeRejectsNullServerListWithNonzeroCount)
                    CHECKSUM_METADATA_OPTIONAL));
 }
 //---------------------------------------------------------------------------------------------------------------------
+TEST(CacheClientPublicApiTests, ShutdownAllowsReinitialization)
+{
+    const char* servers[] = {"127.0.0.1"};
+    EXPECT_EQ(CacheClientStatus::SUCCESS, Shutdown());
+    for(int i = 0; i < 2; ++i)
+    {
+        EXPECT_EQ(CacheClientStatus::SUCCESS,
+                  Initialize(servers, 1, 9065, false, false, false, nullptr, nullptr, false,
+                             {1, 1, 1}, false, 0, nullptr, CHECKSUM_METADATA_OPTIONAL));
+        EXPECT_EQ(CacheClientStatus::SUCCESS, Shutdown());
+        uint64_t length = 0;
+        EXPECT_EQ(CacheClientStatus::INTERNAL_ERROR, Download("key", nullptr, &length, nullptr, nullptr));
+    }
+    EXPECT_EQ(CacheClientStatus::SUCCESS, Shutdown());
+}
+//---------------------------------------------------------------------------------------------------------------------
 TEST_P(CacheClientTests, DownloadNonExistent)
 {
     uint64_t nLength = 1024;
@@ -893,6 +909,21 @@ TEST_P(CacheClientTests, DownloadPartialFileWithChecksumEnabled)
     uint64_t readLength = nLength-10;
     status = m_cacheClientImplCRC.Download(filename.c_str(), pBuffer2, &readLength, nullptr, nullptr);
     ASSERT_EQ(CacheClientStatus::SUCCESS, status);
+
+    const char* servers[] = {"127.0.0.1"};
+    EXPECT_EQ(CacheClientStatus::SUCCESS,
+              Initialize(servers, 1, static_cast<uint32_t>(std::stoul(getenv("CACHE_SERVER_PORT"))),
+                         false, false, true, nullptr, nullptr, false,
+                         {1, 1, 1}, false, 0, nullptr, CHECKSUM_METADATA_REQUIRED));
+    readLength = nLength;
+    EXPECT_EQ(CacheClientStatus::SUCCESS, Download(filename.c_str(), pBuffer2, &readLength, nullptr, nullptr));
+    EXPECT_EQ(nLength, readLength);
+    EXPECT_EQ(0, memcmp(pBuffer, pBuffer2, readLength));
+    readLength = nLength - 10;
+    EXPECT_EQ(CacheClientStatus::SUCCESS, DownloadWithOffset(filename.c_str(), pBuffer2, &readLength, nullptr, nullptr, 10));
+    EXPECT_EQ(nLength - 10, readLength);
+    EXPECT_EQ(0, memcmp(static_cast<const char*>(pBuffer) + 10, pBuffer2, readLength));
+    EXPECT_EQ(CacheClientStatus::SUCCESS, Shutdown());
 
     free((void*)pBuffer);
     free((void*)pBuffer2);
