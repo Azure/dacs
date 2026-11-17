@@ -120,9 +120,9 @@ bool IBRequestTracker::RecordRequestResponseSendCompletion(uint64_t bufferAddres
             timing.queuingMs =
                 std::chrono::duration<double, std::milli>(*request.m_dequeueTime - *request.m_enqueueTime).count();
         }
+        timing.transferMs = std::chrono::duration<double, std::milli>(time - request.m_sendPostTime).count();
         if (request.requestType == cache::Request::kDownloadrequest)
         {
-            timing.transferMs = std::chrono::duration<double, std::milli>(time - request.m_sendPostTime).count();
             if (request.m_diskReadDuration && request.m_diskReadDuration->count() > 0)
             {
                 timing.diskReadMs = std::chrono::duration<double, std::milli>(*request.m_diskReadDuration).count();

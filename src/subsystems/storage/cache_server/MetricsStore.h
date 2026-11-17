@@ -46,10 +46,11 @@ class MetricsStore
     std::vector<prometheus::Histogram*> m_vecUploadRequestSizeHistogram;
     // Download-latency phase durations (ms), indexed by [transport]. Queuing and disk-read are RDMA-only (nullptr for TCP).
     std::vector<prometheus::Histogram*> m_vecQueuingDuration;
-    std::vector<prometheus::Histogram*> m_vecTransferDuration;
+    std::vector<prometheus::Histogram*> m_vecDownloadTransferDuration;
     std::vector<prometheus::Histogram*> m_vecDiskReadDuration;
-    // Upload queue duration (ms), indexed by [transport]. RDMA-only (nullptr for TCP).
+    // Upload-latency phase durations (ms), indexed by [transport]. Queuing is RDMA-only (nullptr for TCP).
     std::vector<prometheus::Histogram*> m_vecUploadQueuingDuration;
+    std::vector<prometheus::Histogram*> m_vecUploadTransferDuration;
     std::vector<prometheus::Histogram*> m_vecDiskWriteDuration;
     prometheus::Counter* m_pAcceptQueueOverflowsCounter;
     prometheus::Counter* m_pListenDropsCounter;

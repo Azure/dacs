@@ -67,6 +67,9 @@ void Metrics::Init()
     STORAGE_METRIC_REGISTER("cache_server_successful_upload_disk_write_latency_ms",
                             "Upload file-write latency, including fsync when enabled; excludes network receive time.",
                             defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_successful_upload_response_transfer_latency_ms",
+                            "Successful upload response transfer latency: TCP Send duration, IB SEND post to completion.",
+                            defaultLabels);
 
     MetricsStore::s_instance.m_pActiveConnectionsGauge = &prometheus::BuildGauge()
             .Name("cache_server_active_connections")
@@ -126,9 +129,10 @@ void Metrics::Init()
     MetricsStore::s_instance.m_vecDownloadRequestSizeHistogram.resize(nTransports);
     MetricsStore::s_instance.m_vecUploadRequestSizeHistogram.resize(nTransports);
     MetricsStore::s_instance.m_vecQueuingDuration.assign(nTransports, nullptr);
-    MetricsStore::s_instance.m_vecTransferDuration.assign(nTransports, nullptr);
+    MetricsStore::s_instance.m_vecDownloadTransferDuration.assign(nTransports, nullptr);
     MetricsStore::s_instance.m_vecDiskReadDuration.assign(nTransports, nullptr);
     MetricsStore::s_instance.m_vecUploadQueuingDuration.assign(nTransports, nullptr);
+    MetricsStore::s_instance.m_vecUploadTransferDuration.assign(nTransports, nullptr);
     MetricsStore::s_instance.m_vecDiskWriteDuration.assign(nTransports, nullptr);
 
     for (size_t t = 0; t < nTransports; t++)
@@ -182,8 +186,11 @@ void Metrics::Init()
                     .Register(*MetricsStore::s_instance.m_spRegistry)
                 .Add({{"instance", MetricsStore::s_instance.m_serverHostName}, {"transport", transport}}, buckets);
         };
-        MetricsStore::s_instance.m_vecTransferDuration[t] = registerLatencyPhase(
+        MetricsStore::s_instance.m_vecDownloadTransferDuration[t] = registerLatencyPhase(
             "cache_server_successful_download_transfer_latency_ms", "Successful download transfer latency: TCP Sendfile duration, IB SEND post to completion.");
+        MetricsStore::s_instance.m_vecUploadTransferDuration[t] = registerLatencyPhase(
+            "cache_server_successful_upload_response_transfer_latency_ms",
+            "Successful upload response transfer latency: TCP Send duration, IB SEND post to completion.");
         MetricsStore::s_instance.m_vecDiskWriteDuration[t] =
             registerLatencyPhase("cache_server_successful_upload_disk_write_latency_ms",
                                  "Upload file-write latency, including fsync when enabled; excludes network receive time.");
@@ -263,7 +270,7 @@ void Metrics::RegisterRequest(Transport transport,
                          "cache_server_successful_download_queuing_latency_ms",
                          timing.queuingMs,
                          transportLabels);
-            ObservePhase(MetricsStore::s_instance.m_vecTransferDuration[t],
+            ObservePhase(MetricsStore::s_instance.m_vecDownloadTransferDuration[t],
                          "cache_server_successful_download_transfer_latency_ms",
                          timing.transferMs,
                          transportLabels);
@@ -284,6 +291,10 @@ void Metrics::RegisterRequest(Transport transport,
             ObservePhase(MetricsStore::s_instance.m_vecDiskWriteDuration[t],
                          "cache_server_successful_upload_disk_write_latency_ms",
                          timing.diskWriteMs,
+                         transportLabels);
+            ObservePhase(MetricsStore::s_instance.m_vecUploadTransferDuration[t],
+                         "cache_server_successful_upload_response_transfer_latency_ms",
+                         timing.transferMs,
                          transportLabels);
         }
     }
