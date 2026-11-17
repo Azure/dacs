@@ -302,6 +302,7 @@ func (r *CacheReconciler) reconcileStatefulSet(ctx context.Context, cache *stora
 		NodeCacheFolderPath          string
 		UseHostPath                  bool
 		SnapshotIntervalSeconds      int32
+		GracefulShutdownEnabled      bool
 		UseZeroCopy                  bool
 	}
 
@@ -382,6 +383,7 @@ func (r *CacheReconciler) reconcileStatefulSet(ctx context.Context, cache *stora
 		NodeCacheFolderPath:          nodeCachePath,
 		UseHostPath:                  useHostPath,
 		SnapshotIntervalSeconds:      cfg.CacheServerSnapshotIntervalSeconds,
+		GracefulShutdownEnabled:      cfg.CacheServerGracefulShutdownEnabled,
 		UseZeroCopy:                  featuregate.Enabled(featuregate.UseZeroCopy),
 	}
 	var desired appsv1.StatefulSet

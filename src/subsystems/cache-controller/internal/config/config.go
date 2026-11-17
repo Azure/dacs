@@ -55,6 +55,7 @@ type Config struct {
 	// Smaller values reduce the data-loss window on a cache server restart at
 	// the cost of more snapshot I/O.
 	CacheServerSnapshotIntervalSeconds int32 `yaml:"cacheServerSnapshotIntervalSeconds" mapstructure:"cacheServerSnapshotIntervalSeconds"`
+	CacheServerGracefulShutdownEnabled bool  `yaml:"cacheServerGracefulShutdownEnabled" mapstructure:"cacheServerGracefulShutdownEnabled"`
 
 	// ScaleUpStabilizationWindow is the duration the normalizer requires
 	// desired > current continuously before allowing a scale-up.
@@ -140,6 +141,7 @@ func loadConfigInternal(cfgPath string) (*Config, error) {
 	viper.SetDefault("shortTermNodeLossThresholdDuration", DefaultShortTermNodeLossThresholdDuration)
 	viper.SetDefault("cacheServerSnapshotIntervalSeconds", DefaultCacheServerSnapshotIntervalSeconds)
 	viper.SetDefault("imagePullSecrets", []string{})
+	viper.SetDefault("cacheServerGracefulShutdownEnabled", false)
 
 	// If a config file path is provided, try to read it; tolerate not-found
 	if strings.TrimSpace(cfgPath) != "" {

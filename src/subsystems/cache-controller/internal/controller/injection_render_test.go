@@ -52,6 +52,7 @@ type renderValues struct {
 	NodeCacheFolderPath          string
 	UseHostPath                  bool
 	SnapshotIntervalSeconds      int32
+	GracefulShutdownEnabled      bool
 	UseZeroCopy                  bool
 }
 
@@ -168,6 +169,11 @@ func TestRenderTemplate_ValidInputStillWorks(t *testing.T) {
 	if err := renderTemplateInto("templates/cacheserver-app.yaml", v, &sts); err != nil {
 		t.Fatalf("render failed for valid input: %v", err)
 	}
+	if sts.Spec.Template.Spec.TerminationGracePeriodSeconds == nil ||
+		*sts.Spec.Template.Spec.TerminationGracePeriodSeconds != 10 {
+		t.Errorf("expected termination grace period of 10 seconds, got %v",
+			sts.Spec.Template.Spec.TerminationGracePeriodSeconds)
+	}
 	terms := sts.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
 	if len(terms) != 1 {
 		t.Fatalf("expected 1 node selector term, got %d", len(terms))
@@ -256,8 +262,50 @@ func TestRenderTemplate_PodAntiAffinity(t *testing.T) {
 	}
 }
 
+func TestRenderTemplate_GracefulShutdownFlag(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := "disabled"
+		expectedValue := "false"
+		expectedGrace := int64(10)
+		if enabled {
+			name = "enabled"
+			expectedValue = "true"
+			expectedGrace = 20
+		}
+		t.Run(name, func(t *testing.T) {
+			v := baseRenderValues()
+			v.GracefulShutdownEnabled = enabled
+			var sts appsv1.StatefulSet
+			if err := renderTemplateInto("templates/cacheserver-app.yaml", v, &sts); err != nil {
+				t.Fatal(err)
+			}
+			pod := sts.Spec.Template.Spec
+			if pod.TerminationGracePeriodSeconds == nil || *pod.TerminationGracePeriodSeconds != expectedGrace {
+				t.Errorf("expected termination grace %d, got %v", expectedGrace, pod.TerminationGracePeriodSeconds)
+			}
+			container := pod.Containers[0]
+			found := false
+			for _, env := range container.Env {
+				if env.Name == "CACHESERVER_GRACEFUL_SHUTDOWN_ENABLED" {
+					found = true
+					if env.Value != expectedValue {
+						t.Errorf("expected flag %q, got %q", expectedValue, env.Value)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("graceful shutdown flag missing")
+			}
+			if got := strings.Contains(strings.Join(container.Args, "\n"), "exec /root/CacheServer"); got != enabled {
+				t.Errorf("expected exec=%v, got %v", enabled, got)
+			}
+		})
+	}
+}
+
 func TestRenderTemplate_CachePathIsEnvironmentData(t *testing.T) {
 	v := baseRenderValues()
+	v.GracefulShutdownEnabled = true
 	v.MountSsdPath = `/var/lib/$(touch /tmp/inj); "quoted"`
 
 	var sts appsv1.StatefulSet
@@ -287,7 +335,7 @@ func TestRenderTemplate_CachePathIsEnvironmentData(t *testing.T) {
 	for _, command := range []string{
 		`mkdir -p "$CACHESERVER_CACHE_PATH"`,
 		`/root/check_space_overuse.sh "$CACHESERVER_CACHE_PATH" "$CACHESERVER_CACHE_SIZE_BYTES"`,
-		`/root/CacheServer --port "$CACHESERVER_PORT" --cacheRoot "$CACHESERVER_CACHE_PATH" --sizeLimitBytes "$CACHESERVER_CACHE_SIZE_BYTES"`,
+		`exec /root/CacheServer --port "$CACHESERVER_PORT" --cacheRoot "$CACHESERVER_CACHE_PATH" --sizeLimitBytes "$CACHESERVER_CACHE_SIZE_BYTES"`,
 	} {
 		if !strings.Contains(script, command) {
 			t.Errorf("rendered command does not preserve argument boundaries: %q", command)

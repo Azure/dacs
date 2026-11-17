@@ -59,6 +59,31 @@ Default is true. Wait for the snapshot consistency scan to finish during startup
 #### CACHESERVER_SNAPSHOT_INTERVAL
 The interval in seconds between snapshots (default is 300 seconds; supported range is 1-7200 seconds).
 
+#### CACHESERVER_GRACEFUL_SHUTDOWN_ENABLED
+Values: true or false (default is false)
+Enable graceful shutdown on SIGTERM/SIGINT: reject new requests, drain admitted requests,
+stop background workers, and save a final snapshot when snapshots are enabled.
+When unset or false, termination signals retain the previous immediate-termination behavior.
+
+For controller-managed CacheServer pods, set `cacheServerGracefulShutdownEnabled: true`
+in the controller configuration or set
+`CACHE_CONTROLLER_CACHESERVERGRACEFULSHUTDOWNENABLED=true` on the controller deployment.
+For the standalone Helm chart, set `cacheServer.gracefulShutdownEnabled=true`.
+Both deployment paths default to false; enabling the setting rolls the CacheServer pods,
+uses `exec` to deliver signals directly to the server, and raises termination grace from
+10 to 20 seconds. Enable only on selected staging clusters until validated.
+
+#### CACHESERVER_SHUTDOWN_TIMEOUT_SECONDS
+The maximum time in seconds for graceful shutdown, including draining admitted requests and saving the final snapshot
+(default is 10 seconds, must be between 1 and 300; only used when graceful shutdown is enabled)
+
+This is one total budget starting when the termination signal is handled, not a separate
+timeout for each phase. Draining requests and stopping background workers consume part
+of that budget; the final snapshot gets only the remaining time. If the deadline expires,
+the server exits with failure even if a snapshot is still being saved. A final snapshot
+is therefore not guaranteed when requests consume most of the shutdown budget.
+Kubernetes termination grace must exceed this timeout to leave time before SIGKILL.
+
 #### CACHESERVER_HOSTNAME
 The hostname to be used for the cache server (default is "")
 Note: If not specified, snapshot will not be enabled
@@ -122,3 +147,11 @@ Configures the backlog argument passed to listen() for the server socket, i.e. t
 maximum number of fully established connections waiting to be accepted (the accept queue).
 Invalid values (non-numeric, <= 0, or greater than 1048576) fall back to the default of 4096.
 Note: the effective accept queue is also bounded by the kernel setting net.core.somaxconn.
+
+### Native shutdown tests
+
+`CacheServerUnitTests` covers lifecycle accounting in-process. `CacheServerIntegrationTests`
+launches the real server and covers signals, request admission/draining, final snapshots,
+and the shared shutdown deadline. Both are registered with CTest; run both targets with
+`ctest --test-dir build/Debug/amd64 -R '^CacheServer(Unit|Integration)Tests$' --output-on-failure`
+after building them with the repository's native toolchain.

@@ -168,3 +168,27 @@ target_link_libraries(CacheServerUnitTests
         )
 
 add_test(NAME CacheServerUnitTests COMMAND CacheServerUnitTests)
+
+add_executable(CacheServerIntegrationTests
+    ./integrationtest/CacheServerExitHandlingTest.cpp
+    ./integrationtest/ProcessTestUtils.cpp
+    ./snapshot/proto/snapshot.pb.cc)
+
+target_include_directories(CacheServerIntegrationTests PRIVATE
+    ./utils
+    ./snapshot/proto
+    ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common/proto/compiled
+    /opt/protobufstatic-3.0.0/include)
+
+add_dependencies(CacheServerIntegrationTests ${CACHE_SERVER_EXEC} CacheProto)
+target_compile_definitions(CacheServerIntegrationTests PRIVATE
+    CACHESERVER_BINARY_PATH="$<TARGET_FILE:${CACHE_SERVER_EXEC}>")
+target_link_libraries(CacheServerIntegrationTests PRIVATE
+    CacheProto
+    staticprotobuf
+    pthread
+    ${GTEST_LIBRARY}
+    ${GTEST_MAIN_LIBRARY})
+
+add_test(NAME CacheServerIntegrationTests COMMAND CacheServerIntegrationTests)
+set_tests_properties(CacheServerIntegrationTests PROPERTIES LABELS integration TIMEOUT 120)

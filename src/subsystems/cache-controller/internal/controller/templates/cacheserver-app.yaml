@@ -43,7 +43,7 @@ spec:
         kubernetes.io/egress-bandwidth: {{ .EgressBandwidthInGb }}G
 {{- end }}
     spec:
-      terminationGracePeriodSeconds: 10
+      terminationGracePeriodSeconds: {{ if .GracefulShutdownEnabled }}20{{ else }}10{{ end }}
 {{- with .ImagePullSecrets }}
       imagePullSecrets: {{ toJSON . }}
 {{- end }}
@@ -109,6 +109,8 @@ spec:
           value: "{{ mulAll .ServerSizeInGB 1024 1024 1024 }}"
         - name: CACHESERVER_SNAPSHOT_INTERVAL
           value: "{{ .SnapshotIntervalSeconds }}"
+        - name: CACHESERVER_GRACEFUL_SHUTDOWN_ENABLED
+          value: "{{ .GracefulShutdownEnabled }}"
         {{- if and .EgressBandwidthInGb }}
         - name: CACHESERVER_EGRESS_BANDWIDTH
           value: "{{ .EgressBandwidthInGb }}gbit"
@@ -176,7 +178,7 @@ spec:
           {{- end }}
 
           /root/check_space_overuse.sh "$CACHESERVER_CACHE_PATH" "$CACHESERVER_CACHE_SIZE_BYTES"
-          /root/CacheServer --port "$CACHESERVER_PORT" --cacheRoot "$CACHESERVER_CACHE_PATH" --sizeLimitBytes "$CACHESERVER_CACHE_SIZE_BYTES"
+          {{ if .GracefulShutdownEnabled }}exec {{ end }}/root/CacheServer --port "$CACHESERVER_PORT" --cacheRoot "$CACHESERVER_CACHE_PATH" --sizeLimitBytes "$CACHESERVER_CACHE_SIZE_BYTES"
         volumeMounts:
         - mountPath: {{ toJSON .MountSsdPath }}
           name: cache-data-volume

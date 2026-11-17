@@ -125,6 +125,8 @@ class CacheManager
         void StartCacheCleanupWorker(
             /*[in] */ const uint32_t cacheTTLWindowSizeSeconds);
 
+        void StopBackgroundWorkers();
+
         std::shared_ptr<snapshot::Snapshot> TakeSnapshot() const;
 
         void InitializeFromSnapshot(
@@ -247,5 +249,8 @@ class CacheManager
 
         // CV for waking up the cleanup thread and manage cleanup timer
         std::condition_variable m_cvQueue;
+
+        std::mutex m_backgroundWorkersMutex;
+        bool m_backgroundWorkersStopped = false;
 };
 //---------------------------------------------------------------------------------------------------------------------
