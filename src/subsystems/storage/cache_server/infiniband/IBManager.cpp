@@ -21,6 +21,7 @@
 #include "Logger.h"
 #include "cache.pb.h"
 #include "Metrics.h"
+#include "StorageMetrics.h"
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -61,6 +62,9 @@ bool IBManager::Init()
 
     const uint32_t receiveThreadCount = GetConfigEnvVar(
         "CACHESERVER_IB_RECEIVE_THREADS", DEFAULT_IB_RECEIVE_THREADS, MIN_IB_RECEIVE_THREADS, MAX_IB_RECEIVE_THREADS);
+    // Keep only 1/4 of the receive threads for high-priority requests, so other requests dont starve.
+    m_highPriorityQueueLimit = receiveThreadCount / 4;
+
 
     unique_ibv_context context;
     bool bDeviceFound = GetIBDeviceInfo(m_ibDevice.lid, m_ibDevice.port, m_ibDevice.mtu, context);
@@ -156,8 +160,9 @@ bool IBManager::Init()
         m_ibDevice.sendCQ->cqe,
         devAttr.max_qp,
         devAttr.max_qp_wr);
-    LOG_INFO("IB receive configuration: buffers={}, completionQueueSize={}, workerThreads={}, receiveMemoryBytes={}",
-        m_receiveBufferCount, completionQueueSize, receiveThreadCount, nMRBufferSize);
+    LOG_INFO("IB receive configuration: buffers={}, completionQueueSize={}, workerThreads={}, "
+             "highPriorityQueueLimit={}, receiveMemoryBytes={}",
+        m_receiveBufferCount, completionQueueSize, receiveThreadCount, m_highPriorityQueueLimit, nMRBufferSize);
 
     // Post receive requests to SRQ
     for (uint32_t i = 0; i < m_receiveBufferCount; i++)
@@ -375,7 +380,21 @@ void IBManager::IBListenerThread()
             {
                 lock_guard lock(m_mutexIBRequestQ);
                 requestMetrics.RecordRequestEnqueue();
-                m_ibRequestQueue.push({wc, std::move(requestMetrics)});
+
+                // Slow disk write speed can cause all threads to be blocked by large upload requests,
+                // causing high latency even for other non-upload requests.
+                // To mitigate this, we prioritize non-upload requests by pushing them to the high-priority queue.
+                // Heuristic: Any request smaller than 64k bytes is not likely to be an upload request.
+                if (wc.byte_len < 64 * 1024 && m_ibHighPriorityRequestQueue.size() < m_highPriorityQueueLimit)
+                {
+                    m_ibHighPriorityRequestQueue.push({wc, std::move(requestMetrics)});
+                    STORAGE_METRIC_COUNTER_INCREMENT("cache_server_ib_high_priority_request_counter");
+                }
+                else
+                {
+                    m_ibRequestQueue.push({wc, std::move(requestMetrics)});
+                    STORAGE_METRIC_COUNTER_INCREMENT("cache_server_ib_request_counter");
+                }
             }
             m_cvQueue.notify_one();
         } while (nEvents > 0);
@@ -391,11 +410,16 @@ void IBManager::RequestHandlerThread()
         m_cvQueue.wait(lock,
             [this]
             {
-                return this->m_ibRequestQueue.size() > 0;
+                return this->m_ibRequestQueue.size() > 0 || this->m_ibHighPriorityRequestQueue.size() > 0;
             });
 
         QueuedRequest queued{};
-        if (m_ibRequestQueue.size() > 0)
+        if (m_ibHighPriorityRequestQueue.size() > 0)
+        {
+            queued = m_ibHighPriorityRequestQueue.front();
+            m_ibHighPriorityRequestQueue.pop();
+        }
+        else if (m_ibRequestQueue.size() > 0)
         {
             queued = m_ibRequestQueue.front();
             m_ibRequestQueue.pop();
