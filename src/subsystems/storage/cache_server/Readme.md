@@ -49,6 +49,10 @@ The count and registered memory size must fit the IB device's limits.
 Default is 128; supported range is 1-2048. Number of InfiniBand request-handler threads, configured
 independently of the receive buffer count.
 
+The InfiniBand high-priority queue holds up to `CACHESERVER_IB_RECEIVE_THREADS / 4`
+requests (integer division; normally 32). Received messages smaller than 64 KiB enter this queue when it has room;
+all other requests enter the normal queue. Workers drain the high-priority queue before the normal queue.
+
 #### CACHESERVER_SNAPSHOT_ENABLED
 Values: true or false (default is true)
 Enable periodic snapshot of cache server state and loading of any previous snapshot on startup
