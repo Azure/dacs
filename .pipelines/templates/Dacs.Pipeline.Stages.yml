@@ -298,7 +298,6 @@ stages:
                 "GIT_COMMIT=$git_commit" \
                 "CACHE_SERVER_IMAGE=$registry/dacs/cache-server:${container_version}-linux-{amd64,arm64}" \
                 "CACHE_CLIENT_IMAGE=$registry/dacs/cache-test-client:${container_version}-linux-{amd64,arm64}" \
-                "CACHE_SERVER_SCHEDULER_IMAGE=$registry/dacs/cacheserver-scheduler:${container_version}-linux-{amd64,arm64}" \
                 "CACHE_CONTROLLER_IMAGE=$registry/dacs/cache-controller:${container_version}-linux-{amd64,arm64}" \
                 > "$release_metadata/docker-images.txt"
               cp helm-chart.txt "$release_metadata/"
@@ -362,12 +361,10 @@ stages:
                 # shellcheck disable=SC1090
                 source "$chart_metadata"
                 : "${CHART_REPO:?chart metadata is missing CHART_REPO}"
-                : "${CACHE_SERVER_CHART_VERSION:?chart metadata is missing CACHE_SERVER_CHART_VERSION}"
                 : "${CACHE_SERVER_PREREQ_CHART_VERSION:?chart metadata is missing CACHE_SERVER_PREREQ_CHART_VERSION}"
                 : "${CACHE_CONTROLLER_CHART_VERSION:?chart metadata is missing CACHE_CONTROLLER_CHART_VERSION}"
 
                 readonly charts=(
-                  "$chart_artifacts/cache-server-$CACHE_SERVER_CHART_VERSION.tgz"
                   "$chart_artifacts/dacs-prereq-$CACHE_SERVER_PREREQ_CHART_VERSION.tgz"
                   "$chart_artifacts/dacs-$CACHE_CONTROLLER_CHART_VERSION.tgz"
                 )

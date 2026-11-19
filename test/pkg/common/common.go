@@ -49,11 +49,6 @@ const (
 
 	controllerDeploymentName = "dacs-manager"
 	cacheControllerCRDName   = "caches.storage.azure.com"
-
-	// LegacyStatefulSetName is the hardcoded StatefulSet name used by the
-	// old helm/cache-server chart (no controller). The StatefulSet was always
-	// named "cacheserver" regardless of the release name.
-	LegacyStatefulSetName = "cacheserver"
 )
 
 // log is the default logger for the test package. It uses klog's textlogger
@@ -120,18 +115,13 @@ func Setup(ctx context.Context, k8sClient client.Client, namespace string) {
 
 	if !doInstall {
 		log.Info("Skipping installation (set INSTALL=true to install)")
-		controllerPresent := controllerDeploymentExists(ctx, k8sClient, namespace)
-		if controllerPresent {
-			ensureControllerInstall(ctx, k8sClient, namespace)
-		}
-		// The new controller names the StatefulSet after the Cache CR;
-		// the legacy helm chart always used "cacheserver".
+		ensureControllerInstall(ctx, k8sClient, namespace)
 		stsName := GetCacheName(ctx, k8sClient, namespace)
 		Eventually(func() bool {
 			return statefulSetExists(ctx, k8sClient, namespace, stsName)
 		}).WithTimeout(5*time.Minute).WithPolling(5*time.Second).Should(BeTrue(),
 			fmt.Sprintf("Cache StatefulSet %q not found. Ensure cache infrastructure is installed before running tests.", stsName))
-		ensureCacheReady(ctx, k8sClient, namespace, stsName, controllerPresent)
+		VerifyStatefulSetReady(ctx, k8sClient, namespace, stsName)
 		return
 	}
 
@@ -154,30 +144,27 @@ func Setup(ctx context.Context, k8sClient client.Client, namespace string) {
 
 	By("deploying cache server")
 	Eventually(func(g Gomega, ctx context.Context) {
-		cmd = exec.CommandContext(ctx, "make", "helm-install")
+		cmd = exec.CommandContext(ctx, "make", "helm-dacs-install", "DACS_CACHE_NAMESPACE="+namespace)
 		_, err = utils.Run(cmd)
 		g.Expect(err).NotTo(HaveOccurred(), "Failed to deploy cache server")
 	}).WithTimeout(20*time.Minute).WithContext(ctx).Should(Succeed(), "Failed to deploy cache server")
 
-	ensureCacheReady(ctx, k8sClient, namespace, LegacyStatefulSetName, false)
-}
-
-func controllerDeploymentExists(ctx context.Context, k8sClient client.Client, namespace string) bool {
-	deploy := &appsv1.Deployment{}
-	err := k8sClient.Get(ctx, client.ObjectKey{
-		Name:      controllerDeploymentName,
-		Namespace: namespace,
-	}, deploy)
-
-	if err == nil {
-		return true
+	ensureControllerInstall(ctx, k8sClient, namespace)
+	fixture := "src/subsystems/cache-controller/charts/dacs/examples/cache/dynamic.yaml"
+	if cluster.IsMinikube() {
+		fixture = "src/subsystems/cache-controller/charts/dacs/examples/cache/minikube.yaml"
 	}
-
-	if !apierrors.IsNotFound(err) {
-		log.Info("Unable to query dacs controller deployment", "error", err)
-	}
-
-	return false
+	By("creating the Cache resource")
+	Eventually(func(g Gomega, ctx context.Context) {
+		cmd := exec.CommandContext(ctx, "kubectl", "apply", "--namespace", namespace, "--filename", fixture)
+		output, err := utils.Run(cmd)
+		g.Expect(err).NotTo(HaveOccurred(), "Failed to apply Cache fixture: %s", output)
+	}).WithTimeout(5*time.Minute).WithContext(ctx).Should(Succeed(), "Failed to create Cache resource")
+	By("waiting for the Cache resource to become ready")
+	cmd = exec.CommandContext(ctx, "kubectl", "wait", "--namespace", namespace, "--filename", fixture, "--for=condition=Ready", "--timeout=10m")
+	output, err = utils.Run(cmd)
+	Expect(err).NotTo(HaveOccurred(), "Cache did not become ready: %s", output)
+	VerifyStatefulSetReady(ctx, k8sClient, namespace, GetCacheName(ctx, k8sClient, namespace))
 }
 
 func statefulSetExists(ctx context.Context, k8sClient client.Client, namespace, name string) bool {
@@ -218,9 +205,14 @@ func Teardown(ctx context.Context, k8sClient client.Client, namespace string, su
 		return
 	}
 
+	By("deleting the test Cache resource")
+	cmd = exec.CommandContext(ctx, "kubectl", "delete", "cache", "cache-sample", "-n", namespace, "--ignore-not-found=true", "--wait=true", "--timeout=5m")
+	cacheOutput, err := utils.Run(cmd)
+	Expect(err).NotTo(HaveOccurred(), "Failed to delete test Cache: %s", cacheOutput)
+
 	By("uninstalling DACS")
 	Eventually(func(g Gomega, ctx context.Context) {
-		cmd := exec.CommandContext(ctx, "make", "helm-uninstall")
+		cmd := exec.CommandContext(ctx, "make", "helm-dacs-uninstall", "DACS_CACHE_NAMESPACE="+namespace)
 		_, err := utils.Run(cmd)
 		g.Expect(err).NotTo(HaveOccurred(), "Failed to uninstall DACS")
 	}).WithTimeout(5*time.Minute).WithContext(ctx).Should(Succeed(), "Failed to uninstall DACS")
@@ -355,18 +347,6 @@ func CollectSuiteSupportBundle(ctx context.Context, supportBundleDir string) {
 	}
 }
 
-// ensureCacheReady validates cache-server components and skips scheduler checks when controller-managed.
-func ensureCacheReady(ctx context.Context, k8sClient client.Client, namespace, statefulSetName string, controllerManaged bool) {
-	VerifyStatefulSetReady(ctx, k8sClient, namespace, statefulSetName)
-
-	if controllerManaged {
-		log.Info("Skipping cacheserver-scheduler readiness check", "reason", "controller-managed deployment")
-		return
-	}
-
-	VerifyPodUp(ctx, k8sClient, namespace, "app=cacheserver-scheduler")
-}
-
 func ensureControllerInstall(ctx context.Context, k8sClient client.Client, namespace string) {
 	By("validating dacs controller deployment is ready")
 	Eventually(func(g Gomega) {
@@ -441,27 +421,14 @@ func VerifyPodUp(ctx context.Context, k8sClient client.Client, namespace, podLab
 	Eventually(verifyPodUp).WithContext(ctx).Should(Succeed())
 }
 
-// GetCacheName returns the name of the cache-controller's Cache custom
-// resource in namespace. Falls back to LegacyStatefulSetName when no
-// cache-controller is installed: the old, CRD-less helm/cache-server chart
-// has no Cache CR at all, and always names its StatefulSet "cacheserver".
+// GetCacheName returns the name of the cache-controller's Cache custom resource.
 func GetCacheName(ctx context.Context, k8sClient client.Client, namespace string) string {
-	if !controllerDeploymentExists(ctx, k8sClient, namespace) {
-		return LegacyStatefulSetName
-	}
-
 	var cacheList storagev1.CacheList
 	Expect(k8sClient.List(ctx, &cacheList, client.InNamespace(namespace))).To(Succeed(),
 		"failed to list Cache CRs in namespace %s", namespace)
 	Expect(cacheList.Items).To(HaveLen(1),
 		"expected exactly one Cache CR in namespace %s, found %d", namespace, len(cacheList.Items))
 	return cacheList.Items[0].Name
-}
-
-// GetDiscoveryURL returns the FQDN of the cache server discovery service
-// using the legacy discovery service name.
-func GetDiscoveryURL(namespace string) string {
-	return GetDiscoveryURLForCache(LegacyStatefulSetName, namespace)
 }
 
 // GetDiscoveryURLForCache returns the FQDN of the discovery service for a

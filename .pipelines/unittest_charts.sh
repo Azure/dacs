@@ -40,14 +40,12 @@ elif [ "$installed_version" != "$HELM_UNITTEST_VERSION" ]; then
 fi
 
 helm dependency build "$BASE_DIR/src/subsystems/cache-controller/charts/dacs" --skip-refresh
-helm dependency build "$BASE_DIR/helm/cache-server" --skip-refresh
 
 helm unittest --strict --with-subchart=false \
     -f 'tests/*_test.yaml' \
     -f "$BASE_DIR/src/subsystems/cache-controller/charts/tests/registry_schema_test.yaml" \
     "$BASE_DIR/src/subsystems/cache-controller/charts/dacs" \
-    "$BASE_DIR/helm/dacs-prereq" \
-    "$BASE_DIR/helm/cache-server"
+    "$BASE_DIR/helm/dacs-prereq"
 
 cd "$BASE_DIR/src/subsystems/cache-controller"
 go test -race -tags=charttests ./charts -run "${1:-.}" -count=1

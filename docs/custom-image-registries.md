@@ -1,7 +1,7 @@
 # Custom image registries
 
-Set registry configuration at the top level of the `dacs` or legacy
-`cache-server` parent chart. With `cacheServerPrereq.enabled: true`, Helm passes
+Set registry configuration at the top level of the `dacs` chart.
+With `cacheServerPrereq.enabled: true`, Helm passes
 the global values to the bundled prerequisite chart. Its component overrides
 belong under `cacheServerPrereq`, for example
 `cacheServerPrereq.rolloutCheck.image.registry`.
@@ -46,7 +46,7 @@ slash is optional. With no registry specified, existing image references are unc
 image values and does not set a per-image registry preserves both the old prefix
 semantics and the old image coverage. The mode controls only the global setting:
 
-| Mode | Controller and generated CacheServer | Cleanup, prerequisite, legacy server/scheduler |
+| Mode | Controller and generated CacheServer | Cleanup and prerequisite |
 | --- | --- | --- |
 | `legacy` (default) | Prefix `global.registry` to the complete repository | Ignore `global.registry`; use component repository/tag |
 | `replace` | Replace source host with `global.registry` | Replace source host with `global.registry` |
@@ -70,8 +70,8 @@ behavior unchanged. An explicit per-image override affects only that image; it
 does not enable global replacement for any other image.
 
 This preserves image-resolution semantics, not every chart lifecycle behavior:
-current parent charts bundle prerequisites and the controller chart no longer
-creates a Cache CR. Follow the parent chart's upgrade/migration instructions and
+the parent chart bundles prerequisites and the controller chart does not
+create a Cache CR. Follow the parent chart's upgrade/migration instructions and
 apply standalone Cache manifests after the controller/prerequisite release
 succeeds. Do not enable the bundled prerequisite on top of an existing standalone
 release without following its ownership migration guidance.
@@ -95,8 +95,6 @@ prepended to that repository path, not substituted for it.
 | Prerequisite init container | `registry.example.com/cache-setup:<appVersion>` |
 | Prerequisite pause container | `registry.example.com/azurelinux/base/core:3.0` |
 | Prerequisite rollout-check Job | `registry.example.com/oss/v2/kubernetes/kubectl:<rolloutCheck.image.tag>` |
-| Legacy scheduler | `registry.example.com/acstor/dacs-scheduler:<appVersion>` |
-| Legacy CacheServer | `registry.example.com/acstor/dacs-server:<appVersion>` |
 
 Mirror **all** required images, layers, and architectures using your registry's
 approved copy/import process. Inspect `helm show values` for the actual packaged
@@ -139,15 +137,15 @@ component repositories individually, as before. Registry overrides select image
 locations only; they do not grant access to any of the registries.
 
 Image objects are `manager.image`, `manager.cacheServerImage`, `cleanup.image`,
-`nvmeRaidSetup.image`, `pauseContainer.image`, `rolloutCheck.image`, `cacheServer.image`, and
-`cacheServer.scheduler.image` in their respective charts. Empty application
+`nvmeRaidSetup.image`, `pauseContainer.image`, and `rolloutCheck.image` in their
+respective charts. Empty application
 tags retain the existing fallback to the chart's `appVersion`. In a parent
 release, prefix the three prerequisite image objects with `cacheServerPrereq.`.
 
 Publishing stamps application repositories without enabling replacement mode,
 including `cache-setup` in the bundled prerequisite. Published application images
-use the `dacs/` repository prefix. The two parent charts and the standalone prerequisite chart
-are published; each parent carries its prerequisite dependency. Inspect the
+use the `dacs/` repository prefix. The parent chart and the standalone prerequisite chart
+are published; the parent carries its prerequisite dependency. Inspect the
 actual package defaults and use these overrides when deploying to a different
 registry.
 

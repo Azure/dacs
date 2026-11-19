@@ -123,7 +123,7 @@ func testClusterUpgrade(tc *testContext) {
 			}
 		}
 		if stickinessViolations > 0 {
-			log.Info("WARNING cache-server scheduler did not preserve pod-node stickiness across AKS upgrade",
+			log.Info("WARNING cache-controller scheduler did not preserve pod-node stickiness across AKS upgrade",
 				"violations", stickinessViolations, "TODO", "persist tracker state across cache-controller restarts")
 		}
 

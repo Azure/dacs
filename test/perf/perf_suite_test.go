@@ -113,9 +113,9 @@ func TestPerf(t *testing.T) {
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {
+	common.Setup(ctx, k8sClient, namespace)
 	cacheName = common.GetCacheName(ctx, k8sClient, namespace)
 	log.Info("Detected cache name", "cacheName", cacheName)
-	common.Setup(ctx, k8sClient, namespace)
 })
 
 var _ = AfterSuite(func(ctx context.Context) {

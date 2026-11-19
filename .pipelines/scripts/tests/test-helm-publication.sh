@@ -70,12 +70,10 @@ grep -Fq "example.azurecr.io/dacs/cache-server:${container_version}" <<<"${rende
 rendered_prereq="$(helm template test-release "${OUTPUT_DIR}/dacs-prereq-${chart_version}.tgz")"
 grep -Fq "example.azurecr.io/dacs/cache-setup:${container_version}" <<<"${rendered_prereq}"
 
-for chart in cache-server dacs; do
-    rendered_parent="$(helm template test-release "${OUTPUT_DIR}/${chart}-${chart_version}.tgz" \
-        --set cacheServerPrereq.enabled=true)"
-    grep -Fq "example.azurecr.io/dacs/cache-setup:${container_version}" <<<"${rendered_parent}"
-    grep -Fq "helm.sh/hook: post-install,post-upgrade" <<<"${rendered_parent}"
-done
+rendered_parent="$(helm template test-release "${dacs_package}" \
+    --set cacheServerPrereq.enabled=true)"
+grep -Fq "example.azurecr.io/dacs/cache-setup:${container_version}" <<<"${rendered_parent}"
+grep -Fq "helm.sh/hook: post-install,post-upgrade" <<<"${rendered_parent}"
 
 grep -Fq "CACHE_CONTROLLER_CHART_VERSION=${chart_version}" "${METADATA_FILE}"
 grep -Fq "APP_VERSION=$("${REPOSITORY_ROOT}/.pipelines/scripts/get-version.sh" source)" "${METADATA_FILE}"

@@ -30,9 +30,7 @@ import (
 )
 
 const (
-	// OldControllerReleaseName is the helm release name for the old cache-server chart.
-	OldControllerReleaseName = "cache-server"
-	// NewControllerReleaseName is the helm release name for the new dacs chart.
+	// NewControllerReleaseName is the Helm release name for the dacs chart.
 	NewControllerReleaseName = "dacs"
 )
 
@@ -58,7 +56,7 @@ func GetReleaseInfo(ctx context.Context, namespace, releaseName string) Info {
 	}
 
 	// Parse JSON to extract chart version
-	// Output is like: [{"name":"cache-server","chart":"cache-server-0.1.0","app_version":"1.0.0",...}]
+	// Output is like: [{"name":"dacs","chart":"dacs-0.1.0","app_version":"1.0.0",...}]
 	var releases []helmRelease
 	if err := json.Unmarshal([]byte(output), &releases); err != nil {
 		return Info{ChartVersion: "<unknown>", AppVersion: "<unknown>"}
@@ -82,16 +80,8 @@ func GetReleaseInfo(ctx context.Context, namespace, releaseName string) Info {
 }
 
 // GetCacheReleaseInfo returns helm info for the deployed cache system.
-// It checks for the new dacs release first, then falls back to the old cache-server release.
 func GetCacheReleaseInfo(ctx context.Context, cacheNamespace string) Info {
-	// Try the new controller first in the configured cache namespace.
-	info := GetReleaseInfo(ctx, cacheNamespace, NewControllerReleaseName)
-	if info.ChartVersion != "<unknown>" {
-		return info
-	}
-
-	// Fall back to old controller (cache-server in cache namespace)
-	return GetReleaseInfo(ctx, cacheNamespace, OldControllerReleaseName)
+	return GetReleaseInfo(ctx, cacheNamespace, NewControllerReleaseName)
 }
 
 // RollbackToPrevious rolls a Helm release back to its previous revision and

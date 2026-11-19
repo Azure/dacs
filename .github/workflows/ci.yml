@@ -102,7 +102,6 @@ jobs:
         image:
           - cache-server
           - cache-test-client
-          - cacheserver-scheduler
           - cache-controller
           - runai-dacs-client
           - cache-setup
@@ -330,7 +329,7 @@ jobs:
 
       - name: Deploy DACS
         run: |
-          make deploy CONTROLLER=new \
+          make deploy \
             HELM_ARGS="--set manager.cacheServerImage.repository=cache-server --set manager.cacheServerImage.tag=local"
 
       - name: Apply Cache fixture

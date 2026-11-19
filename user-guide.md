@@ -56,7 +56,8 @@ kubectl label nodes <node-name> dacs.azure.com/processing-unit=cpu
 kubectl get nodes --show-labels | grep dacs.azure.com/processing-unit
 ```
 
-You can customize the node selector during installation by setting `cache.nodeSelectorKey` and `cache.nodeSelectorValue`.
+Customize the node selector in the Cache manifest using `spec.nodeSelectorKey`
+and `spec.nodeSelectorValue`.
 
 ### Published artifacts
 
@@ -75,6 +76,11 @@ override image settings, keep
 `dacstest.azurecr.io/dacs/cache-controller`,
 `dacstest.azurecr.io/dacs/cache-server`, and
 `dacstest.azurecr.io/dacs/cache-test-client` on that matching version.
+
+> [!NOTE]
+> The legacy `cache-server` Helm chart and its standalone scheduler are no
+> longer published. Installing `dacs` does not migrate or remove an existing
+> `cache-server` release; remove or migrate it separately.
 
 ### Step 1: Install the Controller with NVMe Prerequisites
 

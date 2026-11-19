@@ -4,6 +4,8 @@ This guide explains how to run the dacs cache client end-to-end tests using Gink
 
 ## Prerequisites
 - Provision Kubernetes cluster and update current-context to point to created cluster
+- Deploy `dacs` and apply a Cache fixture; see the
+  [deployment guide](../../deploy/README.md).
 - Create storage account in Azure if not already exist
 - Assign `Storage Blob Data Contributor` role to kubelet identity on created storage account (Run from root directory of project)
 ```sh
@@ -91,10 +93,6 @@ Will run 1 of 6 specs
    >
   I0210 06:14:40.584881 1623035 common.go:102] "Skipping installation (set INSTALL=true to install)"
   STEP: validating that cache server pods are running @ 02/10/26 06:14:40.584
-  STEP: validating that the pod with label app=cacheserver-scheduler is running as expected @ 02/10/26 06:14:40.585
-  I0210 06:14:40.681141 1623035 common.go:476] "Checking pod status" pod="cacheserver-scheduler-77f67d57c7-g24sj"
-  STEP: validating that StatefulSet cacheserver has all replicas ready @ 02/10/26 06:14:40.681
-  I0210 06:14:40.689099 1623035 common.go:442] "StatefulSet is ready" name="cacheserver" ready=3 total=3
 [BeforeSuite] PASSED [2.098 seconds]
 ------------------------------
 SS

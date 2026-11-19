@@ -71,14 +71,13 @@ When writing Go code:
 src/subsystems/storage/     # C++ storage components
   cache_server/             # Main cache server
   cache_client/             # Client library
-  cache_server_scheduler/   # Custom K8s scheduler
   storage_intercept/        # Storage interception
   common/                   # Shared code
   utils/                    # Utilities
 
 src/subsystems/cache-controller/  # Go K8s controller
 
-helm/cache-server/          # Helm deployment chart
+src/subsystems/cache-controller/charts/dacs/  # Helm deployment chart
 deploy/                     # Infrastructure & scripts
 test/                       # E2E and performance tests
 Docker/                     # Dockerfiles
@@ -164,7 +163,7 @@ var _ = Describe("CacheServer", func() {
 4. Add RBAC annotations as needed
 
 ### Modifying Helm Charts
-1. Edit templates in `helm/cache-server/templates/`
+1. Edit templates in `src/subsystems/cache-controller/charts/dacs/templates/`
 2. Update `values.yaml` for new parameters
 3. Test with `helm template` before deploying
 

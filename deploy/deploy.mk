@@ -21,9 +21,8 @@ help-deploy:
 	@echo "  make unprovision                     	- Delete cluster (auto-detects from kubectl context)"
 	@echo ""
 	@echo "Helm Deployment:"
-	@echo "  make deploy                          	- Deploy cache-server helm chart (default: CONTROLLER=old)"
-	@echo "  make deploy CONTROLLER=new           	- Deploy dacs helm chart (new controller)"
-	@echo "  make undeploy                        	- Uninstall deployed helm charts"
+	@echo "  make deploy                          	- Deploy dacs helm chart"
+	@echo "  make undeploy                        	- Uninstall dacs helm chart"
 	@echo ""
 	@echo "AKS Options:"
 	@echo "  make provision TARGET=aks            	- Create AKS cluster"
@@ -49,16 +48,11 @@ AKS_RESOURCE_GROUP ?= $(USER)-cache-$(AKS_TEMPLATE)-$(AKS_LOCATION)
 AKS_IS_TEST ?= false
 AKS_RESOURCE_PREFIX ?=
 
-# Controller mode: old (cache-server helm chart) or new (dacs helm chart)
-CONTROLLER ?= old
-
 # Image settings
 DOCKER_REGISTRY ?= dacstest.azurecr.io
 COMMIT_HASH ?= $(shell git describe --always --dirty)
 BUILD_NUMBER ?= latest
 BASE_REPO ?= $(DOCKER_REGISTRY)
-CACHE_SERVER_IMG ?= $(BASE_REPO)/cache-server
-SCHEDULER_IMG ?= $(BASE_REPO)/cacheserver-scheduler
 CACHE_CONTROLLER_IMG ?= $(BASE_REPO)/cache-controller
 CACHE_SETUP_IMG ?= $(DOCKER_REGISTRY)/dacs/cache-setup
 IMAGE_TAG ?= $(BUILD_NUMBER)
@@ -168,50 +162,15 @@ CACHE_SERVER_PREREQ_ENABLED ?= false
 # Local image settings for minikube
 LOCAL_CACHE_SERVER_IMG ?= cache-server
 LOCAL_CACHE_SERVER_TAG ?= local
-LOCAL_SCHEDULER_IMG ?= cacheserver-scheduler
-LOCAL_SCHEDULER_TAG ?= local
 LOCAL_CACHE_CONTROLLER_IMG ?= cache-controller
 LOCAL_CACHE_CONTROLLER_TAG ?= local
 
-# Remote chart settings (ACR) - cache-server (old controller)
-HELM_CHART_REPO ?= helmchart/cache-server
-HELM_CHART_BASE_VERSION ?= $(shell grep '^version:' helm/cache-server/Chart.yaml | awk '{print $$2}')
-HELM_CHART_VERSION ?= $(HELM_CHART_BASE_VERSION)-$(BUILD_NUMBER)
-
-# Remote chart settings (ACR) - dacs (new controller)
+# Remote chart settings (ACR)
 DACS_CACHE_CHART_PATH ?= src/subsystems/cache-controller/charts/dacs
 DACS_CACHE_CHART_REPO ?= helmchart/dacs
 DACS_CACHE_CHART_BASE_VERSION ?= $(shell grep '^version:' $(DACS_CACHE_CHART_PATH)/Chart.yaml | awk '{print $$2}')
 DACS_CACHE_CHART_VERSION ?= $(DACS_CACHE_CHART_BASE_VERSION)-$(BUILD_NUMBER)
 DACS_CACHE_NAMESPACE ?= cache-server
-
-define helm_install
-$(HELM_BIN) dependency build ./helm/cache-server
-$(HELM_BIN) upgrade --install cache-server ./helm/cache-server \
-	--namespace $(HELM_NAMESPACE) --create-namespace \
-	--set cacheServer.image.repository=$(1) \
-	--set cacheServer.image.tag=$(2) \
-	--set cacheServer.scheduler.image.repository=$(3) \
-	--set cacheServer.scheduler.image.tag=$(4) \
-	--set cacheServerPrereq.enabled=$(CACHE_SERVER_PREREQ_ENABLED) \
-	--set cacheServerPrereq.nvmeRaidSetup.image.repository=$(CACHE_SETUP_IMG) \
-	--set-string cacheServerPrereq.nvmeRaidSetup.image.tag=$(IMAGE_TAG) \
-	--wait --timeout $(HELM_TIMEOUT) --atomic $(HELM_ARGS)
-endef
-
-define helm_install_remote
-$(HELM_BIN) upgrade --install cache-server oci://$(DOCKER_REGISTRY)/$(HELM_CHART_REPO) \
-	--version $(HELM_CHART_VERSION) \
-	--namespace $(HELM_NAMESPACE) --create-namespace \
-	--set cacheServer.image.repository=$(CACHE_SERVER_IMG) \
-	--set cacheServer.image.tag=$(IMAGE_TAG) \
-	--set cacheServer.scheduler.image.repository=$(SCHEDULER_IMG) \
-	--set cacheServer.scheduler.image.tag=$(IMAGE_TAG) \
-	--set cacheServerPrereq.enabled=$(CACHE_SERVER_PREREQ_ENABLED) \
-	--set cacheServerPrereq.nvmeRaidSetup.image.repository=$(CACHE_SETUP_IMG) \
-	--set-string cacheServerPrereq.nvmeRaidSetup.image.tag=$(IMAGE_TAG) \
-	--wait --timeout $(HELM_TIMEOUT) --atomic $(HELM_ARGS)
-endef
 
 # Login to ACR for Helm if the registry is an Azure Container Registry
 define acr_login
@@ -243,30 +202,7 @@ helm-prereq-uninstall: helm ## Uninstall standalone NVMe prerequisites.
 teardown-raid: ## Tear down NVMe RAID arrays and mounts on all nodes (destructive).
 	./deploy/scripts/aks/teardown-raid.sh
 
-.PHONY: helm-install
-helm-install: helm ## Deploy cache-server chart (minikube: local images, AKS: remote ACR chart).
-ifeq ($(CLUSTER_TYPE),minikube)
-	$(call helm_install,$(LOCAL_CACHE_SERVER_IMG),$(LOCAL_CACHE_SERVER_TAG),$(LOCAL_SCHEDULER_IMG),$(LOCAL_SCHEDULER_TAG))
-else
-	$(call acr_login)
-	@echo "Installing cache-server from $(DOCKER_REGISTRY)/$(HELM_CHART_REPO):$(HELM_CHART_VERSION)"
-	$(call helm_install_remote)
-endif
-
-.PHONY: helm-install-remote
-helm-install-remote: helm ## Deploy cache-server chart from remote ACR registry (explicit).
-	@echo "Installing cache-server from $(DOCKER_REGISTRY)/$(HELM_CHART_REPO):$(HELM_CHART_VERSION)"
-	$(call helm_install_remote)
-
-.PHONY: helm-install-local
-helm-install-local: helm ## Deploy cache-server chart from local ./helm/cache-server with local images.
-	$(call helm_install,$(LOCAL_CACHE_SERVER_IMG),$(LOCAL_CACHE_SERVER_TAG),$(LOCAL_SCHEDULER_IMG),$(LOCAL_SCHEDULER_TAG))
-
-.PHONY: helm-uninstall
-helm-uninstall: helm ## Uninstall cache-server chart.
-	$(HELM_BIN) uninstall cache-server --namespace $(HELM_NAMESPACE) --ignore-not-found --wait
-
-##@ DACS Cache Controller Helm (New Controller)
+##@ DACS Cache Controller Helm
 
 define helm_install_dacs_cache
 $(HELM_BIN) dependency build ./$(DACS_CACHE_CHART_PATH)
@@ -297,7 +233,7 @@ $(HELM_BIN) upgrade --install dacs oci://$(DOCKER_REGISTRY)/$(DACS_CACHE_CHART_R
 endef
 
 .PHONY: helm-dacs-install
-helm-dacs-install: helm ## Deploy dacs chart (new controller).
+helm-dacs-install: helm ## Deploy dacs chart.
 ifeq ($(CLUSTER_TYPE),minikube)
 	$(call helm_install_dacs_cache,$(LOCAL_CACHE_CONTROLLER_IMG),$(LOCAL_CACHE_CONTROLLER_TAG))
 else
@@ -313,29 +249,19 @@ helm-dacs-uninstall: helm ## Uninstall dacs chart.
 ##@ Unified Helm Deploy/Undeploy
 
 .PHONY: deploy
-deploy: helm ## Deploy cache system. Use CONTROLLER=old (default) or CONTROLLER=new.
-ifeq ($(CONTROLLER),new)
-	@echo "Deploying with new controller (dacs helm chart)..."
+deploy: helm ## Deploy dacs.
+	@echo "Deploying dacs helm chart..."
 ifeq ($(CLUSTER_TYPE),minikube)
 	@$(MAKE) helm-dacs-install
 else
 	@$(MAKE) helm-dacs-install CACHE_SERVER_PREREQ_ENABLED=true
 endif
-else
-	@echo "Deploying with old controller (cache-server helm chart)..."
-ifeq ($(CLUSTER_TYPE),minikube)
-	@$(MAKE) helm-install
-else
-	@$(MAKE) helm-install CACHE_SERVER_PREREQ_ENABLED=true
-endif
-endif
-	@echo "Deployment complete (CONTROLLER=$(CONTROLLER))."
+	@echo "Deployment complete."
 
 .PHONY: undeploy
-undeploy: helm ## Uninstall both helm charts (gracefully ignores missing).
-	@echo "Uninstalling dacs and cache-server charts..."
+undeploy: helm ## Uninstall dacs (gracefully ignores missing).
+	@echo "Uninstalling dacs..."
 	@$(MAKE) helm-dacs-uninstall
-	@$(MAKE) helm-uninstall
 	@$(MAKE) helm-prereq-uninstall
 	@echo "Undeployment complete."
 

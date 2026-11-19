@@ -29,9 +29,10 @@ DACS assumes a **single trust domain equal to the whole cluster**:
 - **Cached data.** All data in the cache should be considered readable and
   writable by any workload that can reach a CacheServer. Do not place data in
   the cache that must be kept confidential from other workloads in the cluster.
-- **Management plane.** The cache controller, scheduler, and admission webhook
-  are cluster-privileged components. Anyone able to create or modify a `Cache`
-  custom resource can influence where and how cache workloads are scheduled.
+- **Management plane.** The cache controller (including its scheduler) and
+  admission webhook are cluster-privileged components. Anyone able to create
+  or modify a `Cache` custom resource can influence where and how cache
+  workloads are scheduled.
   Treat `Cache` CRD access as a privileged operation.
 
 > [!NOTE]
@@ -74,8 +75,8 @@ boundary at the infrastructure layer:
   expose cache endpoints outside the cluster.
 - **Restrict `Cache` CRD access.** Limit, via RBAC, who can create or modify
   `Cache` resources to trusted cluster operators.
-- **Install from the provided manifests.** Deploy the controller, scheduler, and
-  webhook using the charts in this repository so their RBAC and pod settings
+- **Install from the provided manifests.** Deploy the controller (including its
+  scheduler) and webhook using the charts in this repository so their RBAC and pod settings
   match what the project has reviewed.
 - **Keep sensitive data out of the cache.** Do not cache secrets or data that
   must remain confidential from other in-cluster workloads.

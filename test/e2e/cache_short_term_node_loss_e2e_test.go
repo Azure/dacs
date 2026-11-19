@@ -22,7 +22,7 @@
 //
 // # Running Tests
 //
-//	make deploy CONTROLLER=new
+//	make deploy
 //	kubectl apply -n cache-server -f src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml
 //	kubectl wait -n cache-server cache/cache-sample --for=condition=Ready --timeout=10m
 //	make test-e2e TEST_FILTER=short-term-node-loss
@@ -31,7 +31,7 @@
 //
 //   - Multi-node cluster with at least one cacheserver pod on a node that
 //     is not hosting the cache-controller pod.
-//   - dacs deployed with CONTROLLER=new and a Cache CR applied separately.
+//   - dacs deployed and a Cache CR applied separately.
 package e2e
 
 import (

@@ -13,7 +13,6 @@ body:
         - CacheServer
         - CacheClient
         - Cache controller
-        - Cache server scheduler
         - Storage interception
         - Helm or deployment
         - Cross-component

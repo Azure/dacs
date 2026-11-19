@@ -114,7 +114,7 @@ func cacheServerKQL(start, end time.Time, namespace, clusterResourceID string) s
 | where _ResourceId =~ "%s"
 | where TimeGenerated between (datetime(%s) .. datetime(%s))
 | where PodNamespace == "%s"
-| where PodName startswith "cacheserver"
+| where ContainerName == "cacheserver"
 | project TimeGenerated, PodName, LogMessage, LogSource
 | order by TimeGenerated asc`,
 		clusterResourceID, kqlTime(start), kqlTime(end), namespace,

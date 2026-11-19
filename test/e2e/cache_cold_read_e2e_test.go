@@ -20,7 +20,7 @@
 //
 // # Running Tests
 //
-//	make deploy CONTROLLER=new
+//	make deploy
 //	kubectl apply -n cache-server -f src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml
 //	kubectl wait -n cache-server cache/cache-sample --for=condition=Ready --timeout=10m
 //	make test-e2e TEST_FILTER=cold-read
@@ -100,7 +100,7 @@ var _ = Describe("Cache Cold Read Coordination", Label("e2e", "aks", "cold-read"
 		if testImage == "" {
 			testImage = common.GetDefaultImage()
 		}
-		discoveryURL = common.GetDiscoveryURL(namespace)
+		discoveryURL = common.GetDiscoveryURLForCache(common.GetCacheName(ctx, k8sClient, namespace), namespace)
 		wiClientID = fluxOpts.WorkloadIdentityClientID
 		wiSA = fluxOpts.WorkloadIdentitySA
 

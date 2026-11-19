@@ -141,6 +141,10 @@ default; `STORAGE_METRIC_OTEL_ENABLED=true` enables it. Optional OTLP settings a
 ```bash
 # 1. Deploy cache server
 make deploy
+CACHE_FIXTURE=src/subsystems/cache-controller/charts/dacs/examples/cache/dynamic.yaml
+# Use minikube.yaml for Minikube.
+kubectl apply -n cache-server -f "$CACHE_FIXTURE"
+kubectl wait -n cache-server -f "$CACHE_FIXTURE" --for=condition=Ready --timeout=10m
 
 # 2. Start profiling (in terminal 1)
 make perf-record-server PERF_DURATION=3m

@@ -21,7 +21,7 @@
 //
 // Controller tests:
 //
-//	make deploy CONTROLLER=new
+//	make deploy
 //	kubectl apply -n cache-server -f src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml
 //	kubectl wait -n cache-server cache/cache-sample --for=condition=Ready --timeout=10m
 //	make test-e2e TEST_FILTER=controller
@@ -29,7 +29,7 @@
 // # Prerequisites
 //
 // Controller tests require:
-//   - New controller deployed via helm (CONTROLLER=new)
+//   - Controller deployed via Helm
 //   - Cache CR applied from a static or dynamic example manifest
 //
 // # Controller Test Resources
@@ -123,7 +123,7 @@ var _ = Describe("Cache Controller", Label("e2e", "controller"), Ordered, func()
 	SetDefaultEventuallyPollingInterval(5 * time.Second)
 	EnforceDefaultTimeoutsWhenUsingContexts()
 
-	// Note: Controller deployment is handled by helm deploy (CONTROLLER=new).
+	// Controller deployment is handled by Helm.
 	// Cache CR is applied from an example manifest after the controller is ready.
 	// Cleanup deletes the Cache before uninstalling the controller.
 	// Note: perf tests run BEFORE controller tests to avoid DNS propagation

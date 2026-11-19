@@ -97,8 +97,6 @@ cache-server-arm64
 cache-test-client-amd64
 cache-test-client-arm64
 
-cacheserver-scheduler-amd64
-cacheserver-scheduler-arm64
 cache-controller-amd64
 cache-controller-arm64
 ```
@@ -108,7 +106,7 @@ image's cache history.
 
 The single-stage native-build and CacheServer images use `mode=min` to avoid
 exporting intermediate cache records that no later stage can reuse. The
-multi-stage CacheClient, scheduler, and controller images retain `mode=max` so
+multi-stage CacheClient and controller images retain `mode=max` so
 dependency-download and compiler stages remain reusable.
 
 ## Compiler and package caches
@@ -219,11 +217,11 @@ loading the image and running `docker save`.
 
 ## Go application images
 
-The scheduler and controller images compile Go inside their own Dockerfiles.
-They do not depend on the native build tree, so their matrix jobs can run in
+The controller image compiles Go inside its own Dockerfile.
+It does not depend on the native build tree, so its matrix job can run in
 parallel with native compilation.
 
-Each Go image has its own architecture-specific BuildKit cache scope and its
+The Go image has its own architecture-specific BuildKit cache scope and its
 own directly exported image artifact.
 
 ## Tests and scans reuse build outputs

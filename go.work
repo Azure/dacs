@@ -4,6 +4,5 @@ go 1.26.7
 // Dependabot update them together from the repository root.
 use (
 	./src/subsystems/cache-controller
-	./src/subsystems/storage/cache_server_scheduler
 	./test
 )

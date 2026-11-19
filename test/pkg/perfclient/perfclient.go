@@ -102,8 +102,7 @@ type Config struct {
 	// (Colocate takes precedence).
 	AllowColocation bool
 	// CacheName is the name of the cache (StatefulSet). Used to derive the
-	// discovery endpoint and the pod name for colocate affinity. Defaults to
-	// "cacheserver" for backward compatibility with the legacy helm chart.
+	// discovery endpoint and the pod name for colocate affinity.
 	CacheName string
 	// ConnectionPoolSize overrides the connection pool size (required when discovery is enabled)
 	ConnectionPoolSize int
@@ -127,7 +126,7 @@ func NewConfig() *Config {
 		Namespace:               "cache-server",
 		Image:                   common.GetDefaultImage(),
 		DiscoveryEnabled:        true,
-		CacheName:               common.LegacyStatefulSetName,
+		CacheName:               "cache-sample",
 		NumThreads:              1,
 		DataSizeGiB:             1,
 		NumIterations:           1,

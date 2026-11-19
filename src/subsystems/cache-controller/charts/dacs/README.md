@@ -43,7 +43,7 @@ kubectl apply \
 ```
 
 Use [examples/cache/dynamic.yaml](examples/cache/dynamic.yaml) instead to enable
-dynamic scaling. `make deploy CONTROLLER=new` installs the controller and
+dynamic scaling. `make deploy` installs the controller and
 prerequisites only; apply the desired Cache manifest separately. AKS test
 pipelines use these same examples, with the static manifest also used for
 performance tests.

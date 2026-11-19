@@ -11,29 +11,36 @@ make provision TARGET=<aks|minikube>
 # Install helm charts
 make deploy
 
+# Apply a Cache fixture (use minikube.yaml for Minikube)
+CACHE_FIXTURE=src/subsystems/cache-controller/charts/dacs/examples/cache/dynamic.yaml
+kubectl apply -n cache-server -f "$CACHE_FIXTURE"
+kubectl wait -n cache-server -f "$CACHE_FIXTURE" --for=condition=Ready --timeout=10m
+
 # Run e2e tests (auto-detects cluster type)
 make test-e2e
 
 # Clean up helm charts
+kubectl delete -n cache-server -f "$CACHE_FIXTURE" --wait=true
 make undeploy
 
 # Delete cluster (auto-detects cluster type from kubectl context)
 make unprovision
 ```
 
-For the new controller, install the charts and then apply the desired Cache
-manifest directly:
+For AKS, apply the dynamic Cache manifest directly:
 
 ```bash
-make deploy CONTROLLER=new
+make deploy
 kubectl apply -n cache-server \
-  -f src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml
+  -f src/subsystems/cache-controller/charts/dacs/examples/cache/dynamic.yaml
 kubectl wait -n cache-server \
-  -f src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml \
+  -f src/subsystems/cache-controller/charts/dacs/examples/cache/dynamic.yaml \
   --for=condition=Ready --timeout=10m
 ```
 
-Use the dynamic example instead when needed. Cache manifests are not managed
+Use the static example on clusters with enough eligible nodes. For Minikube,
+use `minikube.yaml`.
+Cache manifests are not managed
 by Make targets. The controller chart blocks uninstall while Cache resources
 remain. Delete them first, or explicitly enable `cleanup.forceDeleteCaches`
 on the release before uninstalling; see the
@@ -51,7 +58,13 @@ make images load-images
 # Install helm charts
 make deploy
 
+# Apply the Minikube Cache
+CACHE_FIXTURE=src/subsystems/cache-controller/charts/dacs/examples/cache/minikube.yaml
+kubectl apply -n cache-server -f "$CACHE_FIXTURE"
+kubectl wait -n cache-server -f "$CACHE_FIXTURE" --for=condition=Ready --timeout=10m
+
 # Clean up
+kubectl delete -n cache-server -f "$CACHE_FIXTURE" --wait=true
 make undeploy
 make unprovision
 ```
@@ -101,7 +114,13 @@ make aks-get-credentials
 # Install helm charts
 make deploy
 
+# Apply an AKS Cache fixture
+CACHE_FIXTURE=src/subsystems/cache-controller/charts/dacs/examples/cache/dynamic.yaml
+kubectl apply -n cache-server -f "$CACHE_FIXTURE"
+kubectl wait -n cache-server -f "$CACHE_FIXTURE" --for=condition=Ready --timeout=10m
+
 # Delete helm charts
+kubectl delete -n cache-server -f "$CACHE_FIXTURE" --wait=true
 make undeploy
 
 # Delete the cluster (auto-detected from kubectl context)
@@ -125,9 +144,10 @@ uses AKS API `2026-08-01`; older Bicep type bundles report `BCP081`.
 
 | Parameter | Description | Default Value |
 |-----------|-------------|---------------|
-| `HELM_NAMESPACE` | Kubernetes namespace for cache-server | `cache-server` |
+| `DACS_CACHE_NAMESPACE` | Kubernetes namespace for the controller | `cache-server` |
+| `HELM_NAMESPACE` | Kubernetes namespace for `make helm-prereq-install` | `cache-server` |
 | `DOCKER_REGISTRY` | Docker registry for images | `docker.io` |
-| `BUILD_NUMBER` | Image tag to use | `local` |
+| `BUILD_NUMBER` | Image tag to use | `latest` |
 | `HELM_ARGS` | Additional arguments to pass to helm | - |
 | `HELM_TIMEOUT` | Helm install/upgrade timeout; keep longer than the prerequisite rollout-check timeout | `15m` |
 | `CACHE_SERVER_PREREQ_ENABLED` | Enable bundled NVMe prerequisites | `false`; `make deploy` enables it on AKS |
@@ -136,26 +156,29 @@ uses AKS API `2026-08-01`; older Bicep type bundles report `BCP081`.
 ### Usage
 
 ```bash
-# Install cache-server without prerequisites
-make helm-install
+# Install the controller without prerequisites
+make helm-dacs-install
 
-# Install either parent chart with NVMe prerequisites
-make helm-install CACHE_SERVER_PREREQ_ENABLED=true
+# Install with NVMe prerequisites
 make helm-dacs-install CACHE_SERVER_PREREQ_ENABLED=true
 
 # Install with custom image
-DOCKER_REGISTRY=myregistry.azurecr.io BUILD_NUMBER=v1.2.3 make helm-install
+DOCKER_REGISTRY=myregistry.azurecr.io BUILD_NUMBER=v1.2.3 make helm-dacs-install
 
-# Uninstall cache-server and its bundled prerequisites (host data is retained)
-make helm-uninstall
+# Uninstall the controller and bundled prerequisites (host data is retained)
+make helm-dacs-uninstall
 ```
 
-Both charts default prerequisites to off. AKS `make deploy` and the AKS test
+The legacy `cache-server` chart and its Make targets have been removed.
+`make deploy` and `make undeploy` do not migrate or uninstall an existing
+`cache-server` release; remove or migrate it separately.
+
+The chart defaults prerequisites to off. AKS `make deploy` and the AKS test
 pipeline opt in explicitly; Minikube deployments do not. See the
 [prerequisite configuration](../helm/dacs-prereq/README.md) for rollout
 limits and validation-hook behavior.
 
-`make helm-dacs-install` and `make deploy CONTROLLER=new` install the
+`make helm-dacs-install` and `make deploy` install the
 controller and optional prerequisites without creating a Cache. Wait for
 prerequisite setup to succeed, then apply a standalone Cache manifest, as shown in the
 [user guide](../user-guide.md#step-2-deploy-a-cache-instance).
