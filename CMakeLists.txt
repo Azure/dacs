@@ -112,6 +112,12 @@ add_compile_options(
     $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-Werror>
 )
 
+option(ENABLE_COVERAGE "Instrument first-party native targets for unit-test coverage" OFF)
+if(ENABLE_COVERAGE)
+    add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+    add_link_options(-fprofile-instr-generate)
+endif()
+
 # ctest
 include(CTest)
 

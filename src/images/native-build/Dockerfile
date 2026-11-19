@@ -62,6 +62,8 @@ RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
     # Core C++ development tools
     build-essential \
     clang \
+    # llvm-profdata-14 and llvm-cov-14 for native unit-test coverage
+    llvm-14 \
     lld \
     cmake \
     ninja-build \
@@ -216,3 +218,37 @@ RUN set -ex && cd $CMAKE_DEP_INSTALL_DIR && \
 #find all the dirs in /dependency and chmod 777,
 #few dir name might have spaces in their name, so pass each line of the output of the find command to xargs instead of using space as separator
 RUN find /dependency -type d -print0 | xargs -0 -I {} chmod 777 "{}"
+
+# Unit-test coverage tooling. Kept last so version bumps do not invalidate the
+# dependency build layers above.
+ARG CARGO_LLVM_COV_VERSION=0.9.4
+ARG GOCOVER_COBERTURA_VERSION=1.5.0
+RUN TARGETARCH=${TARGETARCH:-amd64} && \
+    if [ "$TARGETARCH" = "amd64" ]; then \
+        RUST_TARGET=x86_64-unknown-linux-gnu; \
+        CARGO_LLVM_COV_SHA256=d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482; \
+    elif [ "$TARGETARCH" = "arm64" ]; then \
+        RUST_TARGET=aarch64-unknown-linux-gnu; \
+        CARGO_LLVM_COV_SHA256=ec696360f94e7fca7ab941f4ac234edb5e6172c3132eff7fd6458b240f8d22b9; \
+    else \
+        echo "Unsupported TARGETARCH: $TARGETARCH" >&2; \
+        exit 1; \
+    fi && \
+    rustup component add llvm-tools --toolchain "${RUST_VERSION}-${RUST_TARGET}" && \
+    # llvm-tools ships a second copy of rustc's ~190 MB libLLVM; link to it.
+    TOOLCHAIN_LIB="${RUSTUP_HOME}/toolchains/${RUST_VERSION}-${RUST_TARGET}/lib" && \
+    for lib in "${TOOLCHAIN_LIB}/rustlib/${RUST_TARGET}/lib"/libLLVM*; do \
+        if cmp -s "$lib" "${TOOLCHAIN_LIB}/$(basename "$lib")"; then \
+            ln -sf "../../../$(basename "$lib")" "$lib"; \
+        fi; \
+    done && \
+    CARGO_LLVM_COV_DOWNLOAD=/tmp/cargo-llvm-cov.tar.gz && \
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+        --output "$CARGO_LLVM_COV_DOWNLOAD" \
+        "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-${RUST_TARGET}.tar.gz" && \
+    echo "${CARGO_LLVM_COV_SHA256}  ${CARGO_LLVM_COV_DOWNLOAD}" | sha256sum --check --strict && \
+    tar -xzf "$CARGO_LLVM_COV_DOWNLOAD" -C "${CARGO_HOME}/bin" cargo-llvm-cov && \
+    rm "$CARGO_LLVM_COV_DOWNLOAD" && \
+    GOBIN=/usr/local/bin GOFLAGS=-modcacherw GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+        go install "github.com/boumenot/gocover-cobertura@v${GOCOVER_COBERTURA_VERSION}" && \
+    rm -rf /tmp/gopath /tmp/gocache

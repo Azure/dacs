@@ -64,6 +64,7 @@ optional-dependencies.test = [
   "blobfile",
   "pytest",
   "pytest-asyncio",
+  "pytest-cov",
   "pytest-timeout",
 ]
 [tool.setuptools]
@@ -78,4 +79,21 @@ ini_options.minversion = "6.0"
 ini_options.addopts = "-ra -q"
 ini_options.testpaths = [
   "tests",
+]
+
+[tool.coverage.run]
+source = [ "${DACS_COVERAGE_SOURCE}" ]
+relative_files = true
+omit = [
+  "*/tests/*",
+  "*/test_*.py",
+  "*/*_test.py",
+  "*/thirdparty/*",
+  "*/third_party/*",
+]
+
+[tool.coverage.paths]
+client = [
+  "src/subsystems/storage/dacs_client/py_dacs_client",
+  "*/site-packages/py_dacs_client",
 ]
