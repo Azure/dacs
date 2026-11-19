@@ -66,6 +66,7 @@ IMAGE_TAG ?= $(BUILD_NUMBER)
 # Tool versions
 BICEP_VERSION ?= v0.37.4
 HELM_VERSION ?= v3.18.6
+KUBELOGIN_VERSION ?= v0.2.22
 
 # Architecture detection
 ARCH := $(shell uname -m)
@@ -88,8 +89,11 @@ LOCALBIN ?= $(shell pwd)/.local/bin
 $(LOCALBIN):
 	mkdir -p $(LOCALBIN)
 
+export PATH := $(PATH):$(LOCALBIN)
+
 BICEP ?= $(LOCALBIN)/bicep
 HELM_BIN ?= $(shell command -v helm 2>/dev/null || echo $(LOCALBIN)/helm)
+KUBELOGIN ?= $(shell command -v kubelogin 2>/dev/null || echo $(LOCALBIN)/kubelogin)
 
 ##@ Cluster Provisioning
 
@@ -123,7 +127,7 @@ unprovision: ## Delete cluster (auto-detects from kubectl context)
 ##@ AKS Deployment
 
 .PHONY: aks
-aks: bicep ## Create an AKS cluster with NVMe nodes using Bicep.
+aks: bicep kubelogin ## Create an AKS cluster with NVMe nodes using Bicep.
 	@if [ ! -f deploy/parameters/$(AKS_TEMPLATE).json ]; then echo "deploy/parameters/$(AKS_TEMPLATE).json does not exist" && exit 1; fi
 	@if [ -z "$(AKS_RESOURCE_GROUP)" ]; then echo "AKS_RESOURCE_GROUP is not set"; exit 1; fi
 	@if [ -z "$(AKS_LOCATION)" ]; then echo "AKS_LOCATION is not set"; exit 1; fi
@@ -362,6 +366,15 @@ $(HELM_BIN): $(LOCALBIN)
 	mv linux-$(ARCH_SUFFIX)/helm $(HELM_BIN); \
 	rm -rf linux-$(ARCH_SUFFIX) helm.tar.gz; \
 	}
+
+.PHONY: kubelogin
+kubelogin: $(KUBELOGIN) ## Download kubelogin locally if necessary.
+$(KUBELOGIN): $(LOCALBIN)
+	@set -eu; \
+	tmpdir=$$(mktemp -d); \
+	trap 'rm -f "$$tmpdir/kubectl"; rmdir "$$tmpdir"' EXIT; \
+	az aks install-cli --install-location "$$tmpdir/kubectl" \
+		--kubelogin-install-location "$(KUBELOGIN)" --kubelogin-version "$(KUBELOGIN_VERSION)"
 
 ##@ Perf Profiling (CPU flamegraphs via kubectl-prof)
 

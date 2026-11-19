@@ -203,6 +203,18 @@ az aks get-credentials \
     --name "$RESOURCE_PREFIX-cluster" \
     --overwrite-existing
 
+kubelogin convert-kubeconfig --login azurecli --context "$RESOURCE_PREFIX-cluster"
+
+# Azure RBAC assignments can take time to propagate to the Kubernetes API.
+echo "Waiting for cluster admin access"
+for _ in $(seq 1 60); do
+    if kubectl auth can-i '*' '*' --all-namespaces > /dev/null 2>&1; then
+        break
+    fi
+    sleep 10
+done
+kubectl auth can-i '*' '*' --all-namespaces
+
 # Apply custom Prometheus scrape settings if monitoring is enabled
 if [[ "$AKS_RESOURCE_GROUP" != dacs-integration ]] && jq -e '.parameters.azureMonitorWorkspaceId.value // empty' "$PARAM_FILE" > /dev/null 2>&1; then
     echo "Applying ama-metrics settings ConfigMap..."
