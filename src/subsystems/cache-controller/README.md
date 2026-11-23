@@ -47,6 +47,10 @@ kubectl apply -k config/samples/
 
 >**NOTE**: Ensure that the samples has default values to test it out.
 
+Set `spec.imageOverride` on a Cache to override the controller's `cacheServerImage` with a
+full image reference (tag or digest). Omit or clear it to inherit the controller
+default. The controller's image pull policy and pull secrets still apply.
+
 ### To Uninstall
 **Delete the instances (CRs) from the cluster:**
 
@@ -120,4 +124,3 @@ More information can be found via the [Kubebuilder Documentation](https://book.k
 ## License
 
 Copyright (c) Microsoft Corporation. All rights reserved.
-

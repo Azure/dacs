@@ -324,6 +324,10 @@ func (r *CacheReconciler) reconcileStatefulSet(ctx context.Context, cache *stora
 	}
 
 	cfg := config.GetConfig()
+	image := cache.Spec.ImageOverride
+	if image == "" {
+		image = cfg.CacheServerImage
+	}
 
 	var imagePullSecrets []corev1.LocalObjectReference
 	for _, name := range cfg.ImagePullSecrets {
@@ -340,7 +344,7 @@ func (r *CacheReconciler) reconcileStatefulSet(ctx context.Context, cache *stora
 
 	log.V(1).Info("Applying StatefulSet configuration",
 		"replicas", numServers,
-		"image", cfg.CacheServerImage,
+		"image", image,
 		"port", *cache.Spec.Port,
 		"metricsPort", *cache.Spec.MetricsPort,
 		"ephemeralStorage", useEphemeral,
@@ -356,7 +360,7 @@ func (r *CacheReconciler) reconcileStatefulSet(ctx context.Context, cache *stora
 		UseEphemeralStorage:          useEphemeral,
 		NodeSelectorLabelKey:         *cache.Spec.NodeSelectorKey,
 		NodeSelectorValue:            []string{*cache.Spec.NodeSelectorValue},
-		Image:                        cfg.CacheServerImage,
+		Image:                        image,
 		ImagePullPolicy:              string(cfg.ImagePullPolicy),
 		ImagePullSecrets:             imagePullSecrets,
 		Tolerations:                  cache.Spec.Tolerations,
