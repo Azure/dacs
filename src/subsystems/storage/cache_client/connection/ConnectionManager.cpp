@@ -128,6 +128,7 @@ ConnectionManager::ConnectionManager(
         ? HashingStrategy::ConsistentHashing
         : HashingStrategy::StaticModuloHashing)
 {
+    SocketConnection::InitializeTimeoutsFromEnvironment();
     m_ibDevice = {};
     m_hasher = HashingFactory::CreateHasher(m_hashingStrategy);
     if (!m_hasher) {

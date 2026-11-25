@@ -25,6 +25,7 @@
 
 #include <boost/crc.hpp>
 #include <boost/algorithm/string.hpp>
+#include <stdexcept>
 
 //---------------------------------------------------------------------------------------------------------------------
 using namespace cacheutils;
@@ -188,6 +189,11 @@ CacheClientStatus CacheClientImpl::Initialize(
                                                                     bEnableConsistentHashing,
                                                                     nSocketSndbufSize,
                                                                     nSocketRcvbufSize);
+    }
+    catch(const std::invalid_argument& e)
+    {
+        LOG_ERROR("Invalid cache client configuration: {}", e.what());
+        return CacheClientStatus::INVALID_ARGUMENT;
     }
     catch(const std::exception& e)
     {

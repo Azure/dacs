@@ -208,6 +208,30 @@ remoteBlobChecksumEnabled [true or false - With the SDK client, request Azure St
 remoteBlobUploadChecksumEnabled [true or false - With the SDK client, calculate and send CRC64 for Azure Storage validation on staged block uploads. default - true]
 remoteBlobChecksumRetryMaxAttempts [Max download attempts on a CRC64 mismatch before failing; transient in-transit corruption self-heals on re-download. Only applies when remoteBlobChecksumEnabled. default - 3]
 ```
+
+### Configure cache socket timeouts
+Set these environment variables before the process first initializes the cache client.
+They apply to TCP cache sends and receives, including uploads.
+The client reads them once per process. Restart the process to change them; `Shutdown()` followed by `Initialize()` keeps the first values.
+
+| Environment variable | Default | Description |
+|---|---:|---|
+| `DACS_SOCKET_TIMEOUT_MIN_MS` | `15000` | Minimum time for one socket wait, in milliseconds. Must be positive. |
+| `DACS_SOCKET_TIMEOUT_MAX_MS` | `120000` | Maximum time for one socket wait, in milliseconds. Must be at least the minimum. |
+| `DACS_SOCKET_TIMEOUT_PER_MB_MS` | `2000` | Time per complete MiB, in milliseconds. Must be positive. |
+
+Values must be positive integers no larger than `INT_MAX`. The client rejects invalid settings at initialization.
+The socket wait uses `clamp(whole MiB * per-MiB time, minimum, maximum)`.
+For example, these settings give a 3.2-second wait for 32 MiB:
+
+```bash
+export DACS_SOCKET_TIMEOUT_MIN_MS=3000
+export DACS_SOCKET_TIMEOUT_MAX_MS=5000
+export DACS_SOCKET_TIMEOUT_PER_MB_MS=100
+```
+
+Each wait has its own timeout. Partial data can extend the total read time. These variables do not change InfiniBand timeouts or the separate TCP connection timeout.
+
 ### Config for running interception on multiple mounts
 For running interception with multiple mounts, use this sample `/tmp/storageIntercept.config`
 ```
