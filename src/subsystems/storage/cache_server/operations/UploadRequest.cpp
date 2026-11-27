@@ -41,6 +41,8 @@
 using namespace std;
 using namespace cache;
 //---------------------------------------------------------------------------------------------------------------------
+static constexpr uint64_t MAX_WRITE_BUFFER_SIZE = 4 * 1024 * 1024;
+//---------------------------------------------------------------------------------------------------------------------
 // Forward declaration — buffered path defined below
 static bool ReadFileDataWithBuffer(/*[in]*/ IConnection& clientConnection,
                         /*[in]*/ const cache::UploadRequest& uploadRequest,
@@ -212,7 +214,7 @@ static bool ReadFileDataWithBuffer(/*[in]*/ IConnection& clientConnection,
 
     LOG_DEBUG_REQID("Reading file data for file: {}", uploadRequest, uploadRequest.filename());
 
-    const uint64_t writeBufferSize = 4 * 1024 * 1024;
+    const uint64_t writeBufferSize = min<uint64_t>(uploadRequest.filesize(), MAX_WRITE_BUFFER_SIZE);
     std::vector<char> buffer(writeBufferSize);
     int fileFd = -1;
     bool bWriteError = false;
