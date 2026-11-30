@@ -28,6 +28,9 @@ USER root
 ENV DEBIAN_FRONTEND=noninteractive \
   CMAKE_DEP_INSTALL_DIR=/dependency
 
+# CI changes this daily so cached layers cannot retain outdated OS packages.
+ARG APT_CACHE_DATE
+
 RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
         sed -i "s|http://archive.ubuntu.com/ubuntu|${UBUNTU_ARCHIVE_MIRROR}|g" /etc/apt/sources.list; \
     fi && \
