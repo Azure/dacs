@@ -38,6 +38,10 @@ class CacheManager
     FRIEND_TEST(CacheManagerTest, RembemberPendingGroupIdDeletionAfterSnapshotLoad);
     FRIEND_TEST(CacheManagerTest, TestParseTimeIntervalString);
     FRIEND_TEST(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval);
+    FRIEND_TEST(CacheManagerTest, DuplicateUploadCannotReplaceCommittedFile);
+    FRIEND_TEST(CacheManagerTest, ExistingFileWithoutCompletedMetadataFailsCommit);
+    FRIEND_TEST(CacheManagerTest, ConcurrentDuplicateUploadsPublishOneMatchingFile);
+    FRIEND_TEST(CacheManagerTest, FailedDuplicateUploadCannotResetCommittedFile);
     FRIEND_TEST(CacheManagerTest, TestEviction);
     FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
 
@@ -47,6 +51,11 @@ class CacheManager
         enum class CacheStatus
         {
             NOTFOUND, INITIATED, STARTED, COMPLETED
+        };
+
+        enum class CommitResult
+        {
+            SUCCESS, FILE_EXISTS, FILE_ERROR
         };
 
         struct CacheInfo
@@ -97,14 +106,22 @@ class CacheManager
             /*[in] */ bool ignoreLock,
             /*[in] */ uint64_t fileSize);
 
-        // Remove/reset cache entry in case of incomplete uploads to allow for next clean uploads
+        // Remove/reset a cache entry, including completed entries whose data file is missing.
         bool ResetCacheInfo(
             /*[in] */ const std::string& fileName,
             /*[in] */ uint64_t fileSize);
 
-        // Update cache info after upload file is successful
-        bool UpdateCacheInfo(
+        // May be called with the commit lock held; only acquires the cache-map lock.
+        void AbortCacheUpload(
             /*[in] */ const std::string& fileName,
+            /*[in] */ uint64_t fileSize);
+
+        // An empty tempFilePath publishes metadata without a file rename.
+        // FILE_EXISTS means a completed entry or an existing destination; its upload reservation is released.
+        // FILE_ERROR requires the caller to abort the upload.
+        CommitResult CommitCacheFile(
+            /*[in] */ const std::string& fileName,
+            /*[in] */ const std::string& tempFilePath,
             /*[in] */ uint64_t fileSize,
             /*[in] */ const ::google::protobuf::Map<std::string, std::string>& metadata,
             /*[in] */ uint32_t cacheExpirySeconds,
@@ -172,6 +189,13 @@ class CacheManager
 
         static time_t ParseAndConvertToTime(const std::string& timeString);
 
+        bool UpdateCacheInfoInternal(
+            const std::string& fileName,
+            uint64_t fileSize,
+            const ::google::protobuf::Map<std::string, std::string>& metadata,
+            uint32_t cacheExpirySeconds,
+            const std::string& groupId);
+
         // Delete file path from local disk
         void DeleteFile(
             /*[in] */ const std::string& filename);
@@ -196,6 +220,9 @@ class CacheManager
 
         // mutexes for cached buckets
         mutable std::vector<std::mutex> m_vCacheInfoMapMutex;
+
+        // mutexes serializing file replacement with metadata publication
+        std::vector<std::mutex> m_vCacheCommitMutex;
 
         // keys stored in buckets based on its expiry time and sorted by time ascending.
         // The buckets are created using the same key as cache info map and uses same mutexes for synchronization
