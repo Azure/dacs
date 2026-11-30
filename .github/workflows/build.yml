@@ -109,11 +109,12 @@ jobs:
       # `make build` reuses this locally loaded image instead of trying to pull
       # it. BuildKit writes the Docker archive directly so downstream jobs can
       # load the exact same image without a separate docker save export.
-      - name: Resolve native-build image tag
+      - name: Resolve native-build image tag and package cache date
         id: image
         run: |
           arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
           echo "tag=dacstest.azurecr.io/dacs/native-build:linux-${arch}" >> "$GITHUB_OUTPUT"
+          echo "apt-cache-date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
       - name: Build and export native-build container image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -122,6 +123,8 @@ jobs:
           file: src/images/native-build/Dockerfile
           tags: ${{ steps.image.outputs.tag }}
           push: false  # build locally only; never pushed to a registry
+          build-args: |
+            APT_CACHE_DATE=${{ steps.image.outputs.apt-cache-date }}
           cache-from: >-
             ${{ !startsWith(github.ref, 'refs/tags/') &&
             format('type=gha,scope=native-build-{0}', inputs.build_arch) || '' }}
