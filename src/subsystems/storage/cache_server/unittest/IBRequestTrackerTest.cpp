@@ -684,7 +684,8 @@ TEST_F(IBRequestTrackerTest, LocalFailureAfterNonfinalHeaderUsesFinalApplication
     const std::string filename = "tracker-missing-download";
     auto& cacheManager = CacheManager::GetInstance();
     ASSERT_TRUE(cacheManager.InitCacheInfo(filename, true, 8));
-    ASSERT_TRUE(cacheManager.UpdateCacheInfo(filename, 8, {}, 0, ""));
+    ASSERT_EQ(cacheManager.CommitCacheFile(filename, "", 8, {}, 0, ""),
+        CacheManager::CommitResult::SUCCESS);
     Request request;
     request.mutable_downloadrequest()->set_filename(filename);
     auto state = State(Request::TYPE_NOT_SET, ResponseCode::SUCCESS, 123);
@@ -711,7 +712,8 @@ TEST_F(IBRequestTrackerTest, DownloadSendFailuresResetOutputSize)
     ASSERT_TRUE(file);
     auto& cacheManager = CacheManager::GetInstance();
     ASSERT_TRUE(cacheManager.InitCacheInfo(filename, true, contents.size()));
-    ASSERT_TRUE(cacheManager.UpdateCacheInfo(filename, contents.size(), {}, 0, ""));
+    ASSERT_EQ(cacheManager.CommitCacheFile(filename, "", contents.size(), {}, 0, ""),
+        CacheManager::CommitResult::SUCCESS);
 
     using Failure = FailingDownloadConnection::Failure;
     for (const auto failure : {Failure::Header, Failure::FileSend, Failure::FinalHeader})
@@ -748,7 +750,8 @@ TEST_F(IBRequestTrackerTest, DownloadOutputSizeIsClippedBeforeCompletionInsideHa
     ASSERT_TRUE(file);
     auto& cacheManager = CacheManager::GetInstance();
     ASSERT_TRUE(cacheManager.InitCacheInfo(filename, true, contents.size()));
-    ASSERT_TRUE(cacheManager.UpdateCacheInfo(filename, contents.size(), {}, 0, ""));
+    ASSERT_EQ(cacheManager.CommitCacheFile(filename, "", contents.size(), {}, 0, ""),
+        CacheManager::CommitResult::SUCCESS);
 
     for (const auto [offset, length, expected] :
          {std::array<uint64_t, 3>{3, 10, 5}, std::array<uint64_t, 3>{2, 0, 6}, std::array<uint64_t, 3>{8, 0, 0}})
