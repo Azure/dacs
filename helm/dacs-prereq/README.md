@@ -19,6 +19,10 @@ The chart runs an init container that:
 5. Writes host `mdadm.conf` and `fstab` (by label), and runs the host's
    `update-initramfs` when available.
 
+Without an existing cache mount, recoverable filesystem, or unused NVMe, setup
+logs a warning and attempts a Pod Warning event without blocking installation/upgrades.
+OS-disk caching remains possible; actual setup errors still fail.
+
 ## Prerequisites
 
 - Kubernetes cluster with NVMe-capable nodes
