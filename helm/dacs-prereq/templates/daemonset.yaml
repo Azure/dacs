@@ -73,24 +73,30 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
           command:
             - /bin/bash
             - -c
             - |
               set -e
-              
-              # Keep the image's tools and use the node hostname for mdadm.
-              # setup-raid.sh targets the host mount namespace explicitly.
-              if ! nsenter -t 1 -u -- /bin/bash -s <<'SETUP_SCRIPT'
-              export MOUNT_POINT="${MOUNT_POINT}"
-              {{ .Files.Get "scripts/setup-raid.sh" | nindent 14 }}
-              SETUP_SCRIPT
-              then
-                echo "NVMe setup failed -- emitting K8s Warning event"
-                TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
-                NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
-                curl -s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt -X POST \
-                  -H "Authorization: Bearer ${TOKEN}" \
+
+              emit_warning_event() {
+                local reason="$1" note="$2" token now
+                if ! token=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); then
+                  echo "WARN: Cannot emit ${reason}: could not read the ServiceAccount token."
+                  return
+                fi
+                if ! now=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z); then
+                  echo "WARN: Cannot emit ${reason}: could not determine the event time."
+                  return
+                fi
+                if ! curl --fail --silent --show-error --output /dev/null \
+                  --connect-timeout 5 --max-time 10 \
+                  --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt \
+                  -H "Authorization: Bearer ${token}" \
                   -H "Content-Type: application/json" \
                   -d '{
                     "apiVersion": "events.k8s.io/v1",
@@ -99,12 +105,19 @@ spec:
                       "generateName": "nvme-setup-",
                       "namespace": "'"${POD_NAMESPACE}"'"
                     },
-                    "eventTime": "'"${NOW}"'",
+                    "eventTime": "'"${now}"'",
                     "action": "NVMeSetup",
-                    "reason": "NVMeSetupFailed",
-                    "note": "NVMe disk setup failed on node '"${NODE_NAME}"'. Check init container logs for details.",
+                    "reason": "'"${reason}"'",
+                    "note": "'"${note}"'",
                     "type": "Warning",
                     "regarding": {
+                      "apiVersion": "v1",
+                      "kind": "Pod",
+                      "namespace": "'"${POD_NAMESPACE}"'",
+                      "name": "'"${POD_NAME}"'",
+                      "uid": "'"${POD_UID}"'"
+                    },
+                    "related": {
                       "apiVersion": "v1",
                       "kind": "Node",
                       "name": "'"${NODE_NAME}"'"
@@ -112,10 +125,42 @@ spec:
                     "reportingController": "dacs-prereq",
                     "reportingInstance": "'"${POD_NAME}"'"
                   }' \
-                  "https://kubernetes.default.svc/apis/events.k8s.io/v1/namespaces/${POD_NAMESPACE}/events" \
-                  || true
-                exit 1
+                  "https://kubernetes.default.svc/apis/events.k8s.io/v1/namespaces/${POD_NAMESPACE}/events"; then
+                  echo "WARN: Failed to emit ${reason}; see the event request error above."
+                fi
+              }
+
+              export NVME_STORAGE_WARNING_FILE=""
+              cleanup() {
+                local status=$?
+                if [[ -n "${NVME_STORAGE_WARNING_FILE}" ]] &&
+                  ! rm -f -- "${NVME_STORAGE_WARNING_FILE}"; then
+                  echo "WARN: Could not remove the storage warning marker."
+                fi
+                exit "${status}"
+              }
+              trap cleanup EXIT
+              # An empty marker distinguishes ordinary success from unavailable storage.
+              if ! NVME_STORAGE_WARNING_FILE=$(mktemp); then
+                echo "WARN: Could not create a storage warning marker; unavailable-storage events cannot be emitted."
               fi
+
+              # Keep the image's tools and use the node hostname for mdadm.
+              # setup-raid.sh targets the host mount namespace explicitly.
+              status=0
+              nsenter -t 1 -u -- /bin/bash -s <<'SETUP_SCRIPT' || status=$?
+              export MOUNT_POINT="${MOUNT_POINT}"
+              {{ .Files.Get "scripts/setup-raid.sh" | nindent 14 }}
+              SETUP_SCRIPT
+              if [[ "${status}" -ne 0 ]]; then
+                echo "ERROR: NVMe setup failed (exit ${status})."
+                emit_warning_event "NVMeSetupFailed" \
+                  "NVMe disk setup failed on node ${NODE_NAME}. Check the nvme-raid-setup init container logs for details."
+              elif [[ -s "${NVME_STORAGE_WARNING_FILE}" ]]; then
+                emit_warning_event "NVMeStorageUnavailable" \
+                  "No unused NVMe devices found and the cache directory is not mounted on node ${NODE_NAME}. Continuing without preparing cache storage; CacheServer may use the OS disk."
+              fi
+              exit "${status}"
           resources:
             {{- toYaml .Values.nvmeRaidSetup.resources | nindent 12 }}
       containers:

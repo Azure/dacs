@@ -118,7 +118,11 @@ for device in ${ALL_NVME_DEVICES}; do
 done
 
 if [[ ${#UNUSED_DEVICES[@]} -eq 0 ]]; then
-  log "No unused NVMe devices found."
+  log "WARN: No unused NVMe devices found and ${MOUNT_POINT} is not mounted. Continuing without preparing cache storage; CacheServer may use the OS disk."
+  if [[ -n "${NVME_STORAGE_WARNING_FILE:-}" ]] &&
+    ! printf '%s\n' "NVMeStorageUnavailable" > "${NVME_STORAGE_WARNING_FILE}"; then
+    log "WARN: Could not record missing cache storage; the Kubernetes Warning event may not be emitted."
+  fi
   exit 0
 fi
 
