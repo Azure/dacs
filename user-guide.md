@@ -106,6 +106,35 @@ Wait for the release and its prerequisite rollout check to succeed before
 creating a Cache. The hook does not block workloads created in the same
 operation or stop existing Cache workloads during storage maintenance.
 
+#### Check for NVMe storage warnings
+
+After `helm install` or `helm upgrade`, check for missing cache storage before
+creating a Cache. A successful release does **not** guarantee that NVMe storage
+was prepared: unavailable storage is non-blocking, and CacheServer may still use
+the OS disk.
+
+```sh
+kubectl get events -n cache-server \
+  --field-selector type=Warning,reason=NVMeStorageUnavailable \
+  --sort-by=.metadata.creationTimestamp
+```
+
+The warning identifies the prerequisite Pod and names the affected node in its
+message. To locate that Pod's node and inspect its setup logs:
+
+```sh
+kubectl get pods -n cache-server \
+  -l app.kubernetes.io/name=dacs-prereq,app.kubernetes.io/instance=dacs -o wide
+kubectl logs -n cache-server <prerequisite-pod-name> -c nvme-raid-setup
+```
+
+These commands use the release name and namespace from the installation example.
+If you override `cacheServerPrereq.name`, adjust the `app.kubernetes.io/name`
+selector too. Events are best-effort and expire; no event does not prove storage
+is ready. Check the setup logs for warnings and confirm the cache path is mounted
+on the intended storage on each target node before deploying a Cache. Actual
+setup failures remain fatal and attempt an `NVMeSetupFailed` Warning event.
+
 ### Step 2: Deploy a Cache Instance
 
 After the controller and prerequisites are ready, apply a standalone Cache:
