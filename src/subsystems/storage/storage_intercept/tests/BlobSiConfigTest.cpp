@@ -51,6 +51,7 @@ protected:
         "CACHE_SERVER_PORT",
         "CACHE_DISCOVERY_URL",
         "AZURE_BLOB_ENDPOINT_SUFFIX",
+        "RUNAI_STREAMER_CHUNK_BYTESIZE",
     };
 
     // Save original values (empty string means "was unset")
@@ -361,8 +362,78 @@ TEST_F(ConfigTest, PerfTuningDefaults)
     bool ok = generate_si_config(config_path_.c_str());
     EXPECT_TRUE(ok);
     auto kv = read_config();
+    EXPECT_EQ(kv["streamingChunkSize"], "8388608");
     EXPECT_EQ(kv["maxConnsPerBlobClient"], "84");
     EXPECT_EQ(kv["attributesCacheEnable"], "true");
+}
+
+// --- Streaming chunk size: mirrors RUNAI_STREAMER_CHUNK_BYTESIZE ---
+TEST_F(ConfigTest, StreamingChunkSizeFromRunaiEnv)
+{
+    setenv("AZURE_CLIENT_ID", "test", 1);
+    setenv("RUNAI_STREAMER_CHUNK_BYTESIZE", "16777216", 1);
+
+    bool ok = generate_si_config(config_path_.c_str());
+    EXPECT_TRUE(ok);
+    auto kv = read_config();
+    EXPECT_EQ(kv["streamingChunkSize"], "16777216");
+}
+
+TEST_F(ConfigTest, StreamingChunkSizeAtMinBoundary)
+{
+    setenv("AZURE_CLIENT_ID", "test", 1);
+    setenv("RUNAI_STREAMER_CHUNK_BYTESIZE", "5242880", 1);
+
+    bool ok = generate_si_config(config_path_.c_str());
+    EXPECT_TRUE(ok);
+    auto kv = read_config();
+    EXPECT_EQ(kv["streamingChunkSize"], "5242880");
+}
+
+TEST_F(ConfigTest, StreamingChunkSizeClampsBelow5MiB)
+{
+    setenv("AZURE_CLIENT_ID", "test", 1);
+    setenv("RUNAI_STREAMER_CHUNK_BYTESIZE", "1048576", 1);
+
+    bool ok = generate_si_config(config_path_.c_str());
+    EXPECT_TRUE(ok);
+    auto kv = read_config();
+    EXPECT_EQ(kv["streamingChunkSize"], "5242880");
+}
+
+TEST_F(ConfigTest, StreamingChunkSizeUnalignedFallsBackToDefault)
+{
+    setenv("AZURE_CLIENT_ID", "test", 1);
+    setenv("RUNAI_STREAMER_CHUNK_BYTESIZE", "10000000", 1);
+
+    bool ok = generate_si_config(config_path_.c_str());
+    EXPECT_TRUE(ok);
+    auto kv = read_config();
+    EXPECT_EQ(kv["streamingChunkSize"], "8388608");
+}
+
+TEST_F(ConfigTest, StreamingChunkSizeInvalidFallsBackToDefault)
+{
+    setenv("AZURE_CLIENT_ID", "test", 1);
+    const char* invalid_values[] = {
+        "",
+        "0",
+        "-1",
+        "abc",
+        "8388608abc",
+        " 8388608",
+        "99999999999999",
+    };
+
+    for (const char* val : invalid_values)
+    {
+        setenv("RUNAI_STREAMER_CHUNK_BYTESIZE", val, 1);
+        bool ok = generate_si_config(config_path_.c_str());
+        ASSERT_TRUE(ok) << "Failed for RUNAI_STREAMER_CHUNK_BYTESIZE='" << val << "'";
+        auto kv = read_config();
+        EXPECT_EQ(kv["streamingChunkSize"], "8388608")
+            << "Unexpected streamingChunkSize for RUNAI_STREAMER_CHUNK_BYTESIZE='" << val << "'";
+    }
 }
 
 // --- Storage basics ---

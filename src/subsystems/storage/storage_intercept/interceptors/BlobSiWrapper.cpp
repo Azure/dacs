@@ -50,6 +50,67 @@ namespace
 
 constexpr const char* DEFAULT_CACHE_PORT = "9065";
 
+// Aligned with RunAI Model Streamer's RUNAI_STREAMER_CHUNK_BYTESIZE
+// (default 8 MiB, minimum 5 MiB for object storage).
+// Must also be a multiple of FileData::BufferAlignmentSize (512 bytes) for StreamingClient.
+constexpr uint32_t DEFAULT_STREAMING_CHUNK_SIZE = 8 * 1024 * 1024;
+constexpr uint32_t MIN_STREAMING_CHUNK_SIZE = 5 * 1024 * 1024;
+constexpr uint32_t STREAMING_CHUNK_ALIGNMENT = 512;
+
+// Resolve SI streamingChunkSize from RUNAI_STREAMER_CHUNK_BYTESIZE (default 8 MiB).
+// Note: explicit SI_streamingChunkSize still takes precedence in StorageInterceptConfig::LoadFromEnvVariables().
+uint32_t get_streaming_chunk_size()
+{
+    const char* val = secure_getenv("RUNAI_STREAMER_CHUNK_BYTESIZE");
+    if (!val || val[0] == '\0')
+    {
+        return DEFAULT_STREAMING_CHUNK_SIZE;
+    }
+
+    if (val[0] < '0' || val[0] > '9')
+    {
+        LOG_WARN(
+            "blob_read: invalid RUNAI_STREAMER_CHUNK_BYTESIZE='{}', using default {}",
+            val,
+            DEFAULT_STREAMING_CHUNK_SIZE);
+        return DEFAULT_STREAMING_CHUNK_SIZE;
+    }
+
+    errno = 0;
+    char* end = nullptr;
+    unsigned long long parsed = strtoull(val, &end, 10);
+    if (errno == ERANGE || end == val || *end != '\0' || parsed == 0 ||
+        parsed > std::numeric_limits<uint32_t>::max())
+    {
+        LOG_WARN(
+            "blob_read: invalid RUNAI_STREAMER_CHUNK_BYTESIZE='{}', using default {}",
+            val,
+            DEFAULT_STREAMING_CHUNK_SIZE);
+        return DEFAULT_STREAMING_CHUNK_SIZE;
+    }
+
+    if (parsed < MIN_STREAMING_CHUNK_SIZE)
+    {
+        LOG_INFO(
+            "blob_read: RUNAI_STREAMER_CHUNK_BYTESIZE={} is below 5 MiB minimum, clamping streamingChunkSize to {}",
+            parsed,
+            MIN_STREAMING_CHUNK_SIZE);
+        return MIN_STREAMING_CHUNK_SIZE;
+    }
+
+    if (parsed % STREAMING_CHUNK_ALIGNMENT != 0)
+    {
+        LOG_WARN(
+            "blob_read: RUNAI_STREAMER_CHUNK_BYTESIZE={} is not a multiple of {} bytes, using default {}",
+            parsed,
+            STREAMING_CHUNK_ALIGNMENT,
+            DEFAULT_STREAMING_CHUNK_SIZE);
+        return DEFAULT_STREAMING_CHUNK_SIZE;
+    }
+
+    return static_cast<uint32_t>(parsed);
+}
+
 // Cache mount path — where DACS exposes cached blobs
 std::string get_mount_path()
 {
@@ -198,7 +259,9 @@ bool generate_si_config(const char* config_path)
     // Performance tuning defaults
     fprintf(f, "%s false\n", ConfigNameLargePrefetchEnabled);
     fprintf(f, "%s 64\n", ConfigNamePrefetchSizeInMB);
-    fprintf(f, "%s 33554432\n", ConfigNameStreamingChunkSize);
+    const std::string chunk_size_line =
+        std::string(ConfigNameStreamingChunkSize) + " " + std::to_string(get_streaming_chunk_size()) + "\n";
+    fputs(chunk_size_line.c_str(), f);
     fprintf(f, "%s 84\n", ConfigNameMaxConnsPerBlobClient);
     fprintf(f, "%s true\n", ConfigNameAttributesCacheEnable);
 
