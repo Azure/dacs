@@ -29,6 +29,8 @@ The cache server requires nodes with local NVMe storage. Example Azure VM sizes:
 | `Standard_L16s_v3` | 2 | 3.84 TB |
 | `Standard_L32s_v3` | 4 | 7.68 TB |
 
+Choosing a cache-server VM requires comparing CPU, memory, local NVMe capacity, and network bandwidth across scattered Azure documentation. The [DACS Azure VM explorer](https://github.com/Azure-Samples/azure-container-storage-samples/blob/main/dacs/azure_vm_configs/AGENT.md) brings these specifications into one searchable view, helping you shortlist suitable sizes faster and make better-informed sizing decisions before deployment.
+
 ## Deploying an AKS Cluster
 
 If you need to deploy a new AKS cluster with NVMe-capable nodes, see the [Deployment README](deploy/README.md) for detailed instructions.
