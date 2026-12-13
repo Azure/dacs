@@ -188,35 +188,56 @@ bool CacheManager::ResetCacheInfo(const std::string& fileName, uint64_t fileSize
     auto iter = m_vCacheInfoMap[index].find(fileName);
     if (iter != m_vCacheInfoMap[index].end())
     {
-        if (iter->second.m_status == CacheStatus::COMPLETED)
-        {
-            // Clear TTLMap entry
-            if (iter->second.m_expiryTime != 0)
-            {
-                auto ttlMapIter = m_vCacheTTLMap[index].find(iter->second.m_expiryTime);
-                if (ttlMapIter != m_vCacheTTLMap[index].end())
-                {
-                    ttlMapIter->second.remove(iter->first);
-                }
-            }
-
-            // Clear groupIdMap entry
-            if (!iter->second.m_groupId.empty())
-            {
-                auto groupIndex = GetHashBucket(iter->second.m_groupId);
-                lock_guard groupIdBucketLock(m_vCacheGroupIDMapMutex[groupIndex]);
-                auto groupIdMapIter = m_vCacheGroupIDMap[groupIndex].find(iter->second.m_groupId);
-                if (groupIdMapIter != m_vCacheGroupIDMap[groupIndex].end())
-                {
-                    groupIdMapIter->second.remove(iter->first);
-                }
-            }
-        }
-
-        m_vCacheInfoMap[index].erase(iter);
+        EraseCacheInfo(index, iter);
     }
     
     return true;
+}
+//---------------------------------------------------------------------------------------------------------------------
+bool CacheManager::RemoveCompletedCacheInfo(const std::string& fileName)
+{
+    auto index = GetHashBucket(fileName);
+    unique_lock lockCache(m_vCacheInfoMapMutex[index]);
+    auto iter = m_vCacheInfoMap[index].find(fileName);
+    if (iter == m_vCacheInfoMap[index].end() || iter->second.m_status != CacheStatus::COMPLETED)
+    {
+        return false;
+    }
+
+    m_totalCachedSize.fetch_sub(iter->second.m_fileSize);
+    EraseCacheInfo(index, iter);
+    return true;
+}
+//---------------------------------------------------------------------------------------------------------------------
+void CacheManager::EraseCacheInfo(unsigned int index, std::unordered_map<std::string, CacheInfo>::iterator iter)
+{
+    // Only completed entries are in the TTL and group ID maps
+    if (iter->second.m_status == CacheStatus::COMPLETED)
+    {
+        // Clear TTLMap entry
+        if (iter->second.m_expiryTime != 0)
+        {
+            auto ttlMapIter = m_vCacheTTLMap[index].find(iter->second.m_expiryTime);
+            if (ttlMapIter != m_vCacheTTLMap[index].end())
+            {
+                ttlMapIter->second.remove(iter->first);
+            }
+        }
+
+        // Clear groupIdMap entry
+        if (!iter->second.m_groupId.empty())
+        {
+            auto groupIndex = GetHashBucket(iter->second.m_groupId);
+            lock_guard groupIdBucketLock(m_vCacheGroupIDMapMutex[groupIndex]);
+            auto groupIdMapIter = m_vCacheGroupIDMap[groupIndex].find(iter->second.m_groupId);
+            if (groupIdMapIter != m_vCacheGroupIDMap[groupIndex].end())
+            {
+                groupIdMapIter->second.remove(iter->first);
+            }
+        }
+    }
+
+    m_vCacheInfoMap[index].erase(iter);
 }
 //---------------------------------------------------------------------------------------------------------------------
 bool CacheManager::UpdateCacheInfo(const std::string& fileName, uint64_t fileSize, 

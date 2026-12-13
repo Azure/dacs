@@ -40,6 +40,9 @@ class CacheManager
     FRIEND_TEST(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval);
     FRIEND_TEST(CacheManagerTest, TestEviction);
     FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
+    FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileReleasesEntrySize);
+    FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileKeepsNewUpload);
+    FRIEND_TEST(CacheManagerTest, RemoveCompletedCacheInfoIgnoresMissingAndStartedEntries);
 
     public:
         static CacheManager& GetInstance();
@@ -101,6 +104,12 @@ class CacheManager
         bool ResetCacheInfo(
             /*[in] */ const std::string& fileName,
             /*[in] */ uint64_t fileSize);
+
+        // Remove a completed cache entry whose cache file is missing on disk, and release its size.
+        // Does nothing and returns false if the entry is not in the index or is not completed, for
+        // example because it was evicted after the caller looked it up, or a new upload is in progress.
+        bool RemoveCompletedCacheInfo(
+            /*[in] */ const std::string& fileName);
 
         // Update cache info after upload file is successful
         bool UpdateCacheInfo(
@@ -171,6 +180,12 @@ class CacheManager
         static uint64_t ParseTimeIntervalString(const char* timeInterval);
 
         static time_t ParseAndConvertToTime(const std::string& timeString);
+
+        // Remove an entry from the TTL map, the group ID map and the cache index.
+        // The caller must hold m_vCacheInfoMapMutex[index].
+        void EraseCacheInfo(
+            /*[in] */ unsigned int index,
+            /*[in] */ std::unordered_map<std::string, CacheInfo>::iterator iter);
 
         // Delete file path from local disk
         void DeleteFile(
