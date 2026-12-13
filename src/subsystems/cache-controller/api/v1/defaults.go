@@ -40,7 +40,7 @@ const (
 	DefaultMetricsPort                  = int32(9096)
 	DefaultNumServers                   = int32(1)
 	DefaultNodeSelectorKey              = "dacs.azure.com/processing-unit"
-	DefaultNodeSelectorValue            = "gpu"
+	DefaultNodeSelectorValue            = "cpu"
 	DefaultInfinibandResourceLimitName  = "rdma/hca_rdma_infiniband"
 	DefaultInfinibandResourceLimitCount = int32(0)
 	DefaultEnableAccessTimeEviction     = true

@@ -46,7 +46,7 @@ The mutating webhook applies default values to Cache resources when they are cre
 | `spec.port` | `9065` | Cache server listening port |
 | `spec.metricsPort` | `9096` | Prometheus metrics port |
 | `spec.nodeSelectorKey` | `dacs.azure.com/processing-unit` | Node label key for scheduling |
-| `spec.nodeSelectorValue` | `gpu` | Node label value for scheduling |
+| `spec.nodeSelectorValue` | `cpu` | Node label value for scheduling |
 | `spec.infinibandResourceLimitName` | `rdma/hca_rdma_infiniband` | Infiniband resource name |
 | `spec.infinibandResourceLimitCount` | `0` | Infiniband device count |
 | `spec.scaling.static.numServers` | `1` | Default server count (when no scaling config) |
