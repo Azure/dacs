@@ -41,7 +41,9 @@ class CacheManager
     FRIEND_TEST(CacheManagerTest, TestEviction);
     FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
     FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileReleasesEntrySize);
-    FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileKeepsNewUpload);
+    FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileRepliesNotFound);
+    FRIEND_TEST(CacheManagerTest, DownloadOfUnopenableCacheFileRepliesInternalError);
+    FRIEND_TEST(CacheManagerTest, DownloadOfCachedFileSendsResponseThenFile);
     FRIEND_TEST(CacheManagerTest, RemoveCompletedCacheInfoIgnoresMissingAndStartedEntries);
 
     public:
