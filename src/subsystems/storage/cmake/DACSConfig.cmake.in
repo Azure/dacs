@@ -1,0 +1,13 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(Threads REQUIRED)
+find_dependency(Protobuf CONFIG REQUIRED)
+
+include("${CMAKE_CURRENT_LIST_DIR}/DACSTargets.cmake")
+set(DACS_Shared_FOUND TRUE)
+set(DACS_Proto_FOUND TRUE)
+set(DACS_Locator_FOUND TRUE)
+
+check_required_components(DACS)

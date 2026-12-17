@@ -47,3 +47,11 @@ set_target_properties(CacheProto PROPERTIES
     EXPORT_NAME CacheProto)
 
 add_library(DACS::CacheProto ALIAS CacheProto)
+
+if(DACS_INSTALL_SDK)
+    install(TARGETS CacheProto
+        EXPORT DACSTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(FILES "${_cache_proto_header}"
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/dacs/proto)
+endif()
