@@ -53,57 +53,67 @@ set(CommonLinks StorageLibcDlsymWrapper
 add_dependencies(CacheClientSharedLib ${CommonDeps} StorageLibcDirectWrapper)
 add_dependencies(CacheClientLib ${CommonDeps})
 
-target_include_directories(CacheClientSharedLib PUBLIC ${CMAKE_CURRENT_LIST_DIR})
+target_include_directories(CacheClientSharedLib
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/dacs/cache_client>)
 target_include_directories(CacheClientLib PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 
-target_link_libraries(CacheClientSharedLib ${CommonLinks})
-target_link_libraries(CacheClientLib ${CommonLinks})
+target_link_libraries(CacheClientSharedLib PRIVATE ${CommonLinks})
+target_link_libraries(CacheClientLib PUBLIC ${CommonLinks})
 
-enable_testing()
-add_executable(CacheClientLibTests tests/TestMain.cpp tests/CacheClientTests.cpp tests/ConsistentHashingTests.cpp tests/CacheClientRetryUtilTests.cpp tests/ConnectionManagerTests.cpp)
-add_dependencies(CacheClientLibTests CacheClientLib)
-target_link_libraries(CacheClientLibTests
-    CacheClientLib
-    pthread
-    ibverbs
-    xxhash
-    diagnostics
-    ${GMOCK_LIBRARY}
-    ${GMOCK_MAIN_LIBRARY}
-    ${GTEST_LIBRARY}
-    ${GTEST_MAIN_LIBRARY}
-)
+set_target_properties(CacheClientSharedLib PROPERTIES
+    EXPORT_NAME CacheClientShared)
 
-target_include_directories(CacheClientLibTests PRIVATE 
-    ${CMAKE_CURRENT_LIST_DIR}
-    ${CMAKE_CURRENT_LIST_DIR}/connection
-    tests  
-)
+add_library(DACS::CacheClient ALIAS CacheClientLib)
+add_library(DACS::CacheClientShared ALIAS CacheClientSharedLib)
 
-# Separate test binary for IBConnection with fake ibverbs stubs.
-# Compiles IBConnection.cpp directly and provides its own ibverbs symbols,
-# avoiding the DlsymWrapper so tests run without real IB hardware.
-add_executable(IBConnectionTests
-    tests/IBConnectionTests.cpp
-    tests/TestMain.cpp
-    connection/IBConnection.cpp
-)
-add_dependencies(IBConnectionTests StorageCommon StorageLibcDlsymWrapper diagnostics)
-target_link_libraries(IBConnectionTests
-    diagnostics
-    pthread
-    dl
-    xxhash
-    ${GTEST_LIBRARY}
-    ${GTEST_MAIN_LIBRARY}
-)
-target_include_directories(IBConnectionTests PRIVATE
-    ${CMAKE_CURRENT_LIST_DIR}
-    ${CMAKE_CURRENT_LIST_DIR}/connection
-    $<TARGET_PROPERTY:StorageCommon,INTERFACE_INCLUDE_DIRECTORIES>
-    $<TARGET_PROPERTY:StorageLibcDlsymWrapper,INTERFACE_INCLUDE_DIRECTORIES>
-    tests
-)
+if(DACS_BUILD_TESTS)
+    enable_testing()
+    add_executable(CacheClientLibTests tests/TestMain.cpp tests/CacheClientTests.cpp tests/ConsistentHashingTests.cpp tests/CacheClientRetryUtilTests.cpp tests/ConnectionManagerTests.cpp)
+    add_dependencies(CacheClientLibTests CacheClientLib)
+    target_link_libraries(CacheClientLibTests
+        CacheClientLib
+        pthread
+        ibverbs
+        xxhash
+        diagnostics
+        ${GMOCK_LIBRARY}
+        ${GMOCK_MAIN_LIBRARY}
+        ${GTEST_LIBRARY}
+        ${GTEST_MAIN_LIBRARY}
+    )
+
+    target_include_directories(CacheClientLibTests PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/connection
+        tests
+    )
+
+    add_executable(IBConnectionTests
+        tests/IBConnectionTests.cpp
+        tests/TestMain.cpp
+        connection/IBConnection.cpp
+    )
+    add_dependencies(IBConnectionTests StorageCommon StorageLibcDlsymWrapper diagnostics)
+    target_link_libraries(IBConnectionTests
+        diagnostics
+        pthread
+        dl
+        xxhash
+        ${GTEST_LIBRARY}
+        ${GTEST_MAIN_LIBRARY}
+    )
+    target_include_directories(IBConnectionTests PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/connection
+        $<TARGET_PROPERTY:StorageCommon,INTERFACE_INCLUDE_DIRECTORIES>
+        $<TARGET_PROPERTY:StorageLibcDlsymWrapper,INTERFACE_INCLUDE_DIRECTORIES>
+        tests
+    )
+
+    add_test(NAME CacheClientLibTests COMMAND CacheClientLibTests)
+endif()
 
 # CMake archives dont include dependencies, only references.
 # So, merge all dependent objects into one archive.
@@ -119,21 +129,43 @@ add_library(CacheClientStaticLibWithoutProtobuf STATIC
     $<TARGET_OBJECTS:diagnostics>
 )
 
-# Merge protobuf into the final archive.
-add_custom_command(
-    TARGET CacheClientStaticLibWithoutProtobuf 
-    POST_BUILD
-    COMMAND 
-        ${CMAKE_CURRENT_SOURCE_DIR}/merge_archives.sh 
-        ${CMAKE_REMOTE_PUBLISH_DIRECTORY}/libCacheClientStaticLib.a 
-        $<TARGET_FILE:CacheClientStaticLibWithoutProtobuf> 
-        /opt/protobufstatic-3.0.0/lib/libprotobuf.a
-)
+if(DACS_BUILD_CACHE_CLIENT_STATIC_ARCHIVE)
+    # StorageCommon uses the Azure SDK's CRC64 implementation.
+    target_sources(CacheClientStaticLibWithoutProtobuf PRIVATE
+        $<TARGET_OBJECTS:Azure::azure-storage-common>
+        $<TARGET_OBJECTS:Azure::azure-core>)
 
-add_test(NAME CacheClientLibTests
-    COMMAND CacheClientLibTests)
+    get_target_property(_protobuf_library_type
+        protobuf::libprotobuf TYPE)
+    if(NOT _protobuf_library_type STREQUAL "STATIC_LIBRARY")
+        message(FATAL_ERROR
+            "DACS_BUILD_CACHE_CLIENT_STATIC_ARCHIVE requires a static "
+            "protobuf::libprotobuf target")
+    endif()
+
+    set(CACHE_CLIENT_STATIC_ARCHIVE
+        "${CMAKE_CURRENT_BINARY_DIR}/libCacheClientStaticLib.a")
+    add_custom_command(
+        TARGET CacheClientStaticLibWithoutProtobuf
+        POST_BUILD
+        BYPRODUCTS ${CACHE_CLIENT_STATIC_ARCHIVE}
+        COMMAND
+            ${CMAKE_CURRENT_SOURCE_DIR}/merge_archives.sh
+            ${CACHE_CLIENT_STATIC_ARCHIVE}
+            $<TARGET_FILE:CacheClientStaticLibWithoutProtobuf>
+            $<TARGET_FILE:protobuf::libprotobuf>
+        COMMAND
+            ${CMAKE_COMMAND} -E make_directory
+            ${CMAKE_REMOTE_PUBLISH_DIRECTORY}
+        COMMAND
+            ${CMAKE_COMMAND} -E copy
+            ${CACHE_CLIENT_STATIC_ARCHIVE}
+            ${CMAKE_REMOTE_PUBLISH_DIRECTORY}/libCacheClientStaticLib.a)
+endif()
 
 add_custom_command(
     TARGET CacheClientLib POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/src/subsystems/storage/cache_client/CacheClient.h
-    ${CMAKE_REMOTE_PUBLISH_DIRECTORY}/)
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        ${CMAKE_REMOTE_PUBLISH_DIRECTORY}
+    COMMAND ${CMAKE_COMMAND} -E copy ${DACS_SOURCE_ROOT}/src/subsystems/storage/cache_client/CacheClient.h
+        ${CMAKE_REMOTE_PUBLISH_DIRECTORY}/)

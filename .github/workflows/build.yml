@@ -148,6 +148,10 @@ jobs:
       - name: Build
         run: make build
 
+      - name: Check native component switches and client archive
+        if: inputs.build_arch == 'amd64'
+        run: ./bldenv.sh /bin/bash ./.pipelines/scripts/tests/test-storage-options.sh
+
       # Pack the compiled binaries (bin/) plus only the ctest metadata from the
       # CMake build tree (the CTestTestfile.cmake files, which point at the bin/
       # binaries) so the downstream jobs can run the prebuilt binaries without
