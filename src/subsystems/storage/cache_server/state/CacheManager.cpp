@@ -20,6 +20,8 @@
 #include "RequestCompletionGuard.h"
 #include "ServerLifecycle.h"
 #include <cerrno>
+#include "Metrics.h"
+#include "ServerLocatorCache.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -772,6 +774,10 @@ void CacheManager::CacheCleanupWorker()
         size_t nGroupIdsToCleanup = m_groupIdQueue.size();
         groupIDLock.unlock();
 
+        // Locator leases are independent of the files stored on this node.
+        kvclient::GetServerLocatorCache().PurgeExpired();
+        Metrics::UpdateLocatorCounts();
+
         // Get all the keys to be deleted
         vector<list<string>> filesToDelete(NUM_MAPS);
 
@@ -1106,6 +1112,7 @@ void CacheManager::EvictByAccessTime(time_t nEvictionLastAccessTime)
     uint64_t nDeleteFileSize = 0;
     int nNumFilesDeleted = 0;
     vector<string> vecFilesToDelete;
+    vector<string> vecKVKeysToUnregister; // KV entries to unregister from locator cache
     LOG_INFO("Started evict by access time, Eviction last access time: {}", 
              fmt::streamed(LOG_READABLE_TIME_UTC(nEvictionLastAccessTime)));
 
@@ -1144,6 +1151,12 @@ void CacheManager::EvictByAccessTime(time_t nEvictionLastAccessTime)
                 nNumFilesDeleted++;
                 nDeleteFileSize += iter->second.m_fileSize;
                 vecFilesToDelete.emplace_back(iter->first);
+
+                // Track KV entries for locator cache unregistration
+                if (IsKVCacheEntry(iter->second.m_metadata))
+                {
+                    vecKVKeysToUnregister.emplace_back(iter->first);
+                }
 
                 iter = m_vCacheInfoMap[bucket].erase(iter);
             }
@@ -1191,6 +1204,23 @@ void CacheManager::EvictByAccessTime(time_t nEvictionLastAccessTime)
         // is present in the map, but absent on disk
         DeleteFile(filename);
     }
+
+    // Unregister evicted KV entries from locator cache (fire-and-forget)
+    if (!vecKVKeysToUnregister.empty())
+    {
+        uint32_t nLocalNodeId = kvclient::GetServerLocatorCache().GetNodeId();
+        for (const auto& key : vecKVKeysToUnregister)
+        {
+            kvclient::GetServerLocatorCache().Unregister(key, nLocalNodeId, /*nExpectedGeneration=*/0);
+        }
+        LOG_INFO("Unregistered {} KV entries from locator cache after eviction",
+                 vecKVKeysToUnregister.size());
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
+bool CacheManager::IsKVCacheEntry(const ::google::protobuf::Map<std::string, std::string>& metadata)
+{
+    return metadata.find("dacs_kv") != metadata.end();
 }
 //---------------------------------------------------------------------------------------------------------------------
 time_t CacheManager::ParseAndConvertToTime(const std::string& dateTimeString) {

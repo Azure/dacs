@@ -15,14 +15,18 @@
 #include <stdlib.h>
 #include <algorithm>
 #include <fstream>
+#include <memory>
 #include "CacheManagerTest.h"
 #include "CacheManager.h"
 #include "Constants.h"
 #include "Utils.h"
 #include "Logger.h"
+#include "ServerLocatorCache.h"
+#include "FlatMapIndex.h"
 #include "MockConnection.h"
 #include "UploadRequest.h"
 #include <barrier>
+#include <chrono>
 #include <cerrno>
 #include <fstream>
 #include <thread>
@@ -368,6 +372,29 @@ TEST_F(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval)
     EXPECT_LT(elapsedMillis, 5000);
 }
 //---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, CleanupWorkerReclaimsExpiredLocatorReplicas)
+{
+    kvclient::InitServerLocatorCache("", 0, 1);
+    auto& locator = kvclient::GetServerLocatorCache();
+    const uint64_t now = kvclient::LocatorNowMs();
+    locator.Register("expired", ContentReplica(1, now - 1, now));
+    locator.Register("live", ContentReplica(1, now + 60'000, now));
+    ASSERT_EQ(locator.GetEntryCount(), 2u);
+
+    CacheManager cacheManager;
+    cacheManager.StartCacheCleanupWorker(1);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline && locator.Lookup("expired"))
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    EXPECT_FALSE(locator.Lookup("expired"));
+    EXPECT_TRUE(locator.Lookup("live"));
+    EXPECT_EQ(locator.GetEntryCount(), 1u);
+    EXPECT_EQ(locator.GetReplicaCount(), 1u);
+}
+//---------------------------------------------------------------------------------------------------------------------
 TEST_F(CacheManagerTest, TakeAndLoadSnapshot)
 {
     std::string fileName = "/test/takeAndLoadSnapshot";
@@ -676,6 +703,65 @@ TEST_F(CacheManagerTest, TestDynamicEviction)
     ValidateCacheEntry(fileNames[2], fileSize, 0, "testGroup");
     ValidateCacheEntry(fileNames[3], fileSize, 0, "testGroup");
     ASSERT_EQ(CacheManager::GetInstance().m_totalCachedSize.load(), 2 * fileSize);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, IsKVCacheEntryMatchesOnlyClientTag)
+{
+    google::protobuf::Map<std::string, std::string> metadata;
+    EXPECT_FALSE(CacheManager::IsKVCacheEntry(metadata));
+
+    metadata["other"] = "1";
+    EXPECT_FALSE(CacheManager::IsKVCacheEntry(metadata));
+
+    metadata["dacs_kv"] = "1";
+    EXPECT_TRUE(CacheManager::IsKVCacheEntry(metadata));
+
+    google::protobuf::Map<std::string, std::string> legacyMetadata;
+    legacyMetadata["tachyonkv"] = "1";
+    EXPECT_FALSE(CacheManager::IsKVCacheEntry(legacyMetadata));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, EvictionUnregistersKVEntriesFromLocator)
+{
+    // Hold the eviction mutex for the whole test so the background eviction pass can't run.
+    std::lock_guard<std::mutex> lock(CacheManager::GetInstance().m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    kvclient::ResetServerLocatorCacheForTest(
+        std::make_unique<kvclient::FlatMapIndex>(), /*nNodeId=*/0, /*nNumNodes=*/1);
+    auto& locator = kvclient::GetServerLocatorCache();
+
+    const uint64_t nFileSize = 4096;
+    const uint64_t nNowMs = kvclient::LocatorNowMs();
+    const std::vector<std::pair<std::string, std::string>> entries = {
+        {"/kv/client-tag", "dacs_kv"},
+        {"/kv/legacy-tag", "tachyonkv"},
+        {"/kv/untagged", ""},
+    };
+    for (const auto& [strName, strTag] : entries)
+    {
+        ASSERT_TRUE(CacheManager::GetInstance().InitCacheInfo(strName, true /* ignore lock */, nFileSize));
+        google::protobuf::Map<std::string, std::string> metadata;
+        if (!strTag.empty())
+        {
+            metadata[strTag] = "1";
+        }
+        ASSERT_EQ(CacheManager::GetInstance().CommitCacheFile(strName, "", nFileSize, metadata, 0, ""),
+            CacheManager::CommitResult::SUCCESS);
+        locator.Register(strName, ContentReplica(locator.GetNodeId(), nNowMs + 3600 * 1000, nNowMs, nFileSize));
+        ASSERT_TRUE(locator.Lookup(strName).has_value());
+    }
+
+    // Evict everything accessed up to a minute from now, i.e. all three entries.
+    CacheManager::GetInstance().EvictByAccessTime(time(nullptr) + 60);
+
+    for (const auto& [strName, strTag] : entries)
+    {
+        ValidateCacheEntryNotExists(strName);
+    }
+    EXPECT_FALSE(locator.Lookup("/kv/client-tag").has_value());
+    // Legacy-tagged and untagged entries are not KV entries, so their locator entries remain.
+    EXPECT_TRUE(locator.Lookup("/kv/legacy-tag").has_value());
+    EXPECT_TRUE(locator.Lookup("/kv/untagged").has_value());
 }
 //---------------------------------------------------------------------------------------------------------------------
 namespace

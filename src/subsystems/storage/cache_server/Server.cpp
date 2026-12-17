@@ -615,9 +615,6 @@ int main(int argc, char *argv[])
     }
 
     SetCacheRootPath(serverArgs.cacheRootPath);
-    CacheManager::GetInstance().SetCacheSizeLimit(serverArgs.cacheSizeLimitBytes);
-    CacheManager::GetInstance().StartCacheCleanupWorker(serverArgs.cacheTTLWindowSeconds);
-
     InitializeUtils();
 
     const uint32_t nLocatorNodeId = GetLocatorEnv("TACHYONKV_LOCATOR_NODE_ID", 0, true);
@@ -630,6 +627,7 @@ int main(int argc, char *argv[])
              nLocatorNumNodes,
              strLocatorIndexBackend.empty() ? "flatmap" : strLocatorIndexBackend);
 
+    CacheManager::GetInstance().SetCacheSizeLimit(serverArgs.cacheSizeLimitBytes);
     std::unique_ptr<std::thread> snapshotThread;
     if (SnapshotManager::GetInstance().IsSnapshotEnabled())
     {
@@ -671,6 +669,7 @@ int main(int argc, char *argv[])
     // ignore signal when write to socket fails, this is handled by -1 return value of the write call
     signal(SIGPIPE, SIG_IGN);
     Metrics::Init();
+    CacheManager::GetInstance().StartCacheCleanupWorker(serverArgs.cacheTTLWindowSeconds);
     std::thread cacheServerMetricsThread(CacheServerMetricsBackgroundThread);
     StartServer(port);
 
