@@ -304,6 +304,7 @@ func (r *CacheReconciler) reconcileStatefulSet(ctx context.Context, cache *stora
 		SnapshotIntervalSeconds      int32
 		GracefulShutdownEnabled      bool
 		UseZeroCopy                  bool
+		UseFlatRadixLocatorIndex     bool
 	}
 
 	// Extract values from CRD spec
@@ -385,6 +386,7 @@ func (r *CacheReconciler) reconcileStatefulSet(ctx context.Context, cache *stora
 		SnapshotIntervalSeconds:      cfg.CacheServerSnapshotIntervalSeconds,
 		GracefulShutdownEnabled:      cfg.CacheServerGracefulShutdownEnabled,
 		UseZeroCopy:                  featuregate.Enabled(featuregate.UseZeroCopy),
+		UseFlatRadixLocatorIndex:     featuregate.Enabled(featuregate.UseFlatRadixLocatorIndex),
 	}
 	var desired appsv1.StatefulSet
 	if err := renderTemplateInto("templates/cacheserver-app.yaml", values, &desired); err != nil {
