@@ -111,6 +111,10 @@ bool HandleRequest(IConnection& clientConnection,
     {
         bRet = HandleLocatorUnregister(clientConnection, request.locatorunregisterrequest());
     }
+    else if (eRequestType == Request::kLocatorregisterchainrequest)
+    {
+        bRet = HandleLocatorRegisterChain(clientConnection, request.locatorregisterchainrequest());
+    }
     else
     {
         LOG_ERROR("unkown req type={}, close id={}", static_cast<int>(request.type_case()), clientConnection.GetId());

@@ -149,3 +149,35 @@ bool HandleLocatorUnregister(IConnection& clientConnection, const LocatorUnregis
 
     return SendMessageToRemoteFinal(clientConnection, response, requestId);
 }
+
+//---------------------------------------------------------------------------------------------------------------------
+bool HandleLocatorRegisterChain(IConnection& clientConnection,
+                                const LocatorRegisterChainRequest& request)
+{
+    const std::string& requestId = request.requestid();
+    LocatorRegisterChainResponse response;
+    response.set_requestid(requestId);
+
+    LOG_DEBUG_REQID_STR("LocatorRegisterChain entries_size={}", requestId, request.entries_size());
+
+    response.set_result(LocatorRegisterChainResponse::SUCCESS);
+    // Register every block of the chain, recording each block's place in the prefix tree.
+    for (const auto& entry : request.entries())
+    {
+        ContentReplica replica = FromProto(entry.replica());
+
+        const auto generation = GetServerLocatorCache().Register(
+            entry.key(), entry.parenthash(), entry.roothash(), replica);
+        if (generation == 0)
+        {
+            response.clear_registrationgenerations();
+            response.set_result(LocatorRegisterChainResponse::CONFLICT);
+            break;
+        }
+        response.add_registrationgenerations(generation);
+        Metrics::IncrementLocatorRegistrations();
+    }
+    Metrics::UpdateLocatorCounts();
+
+    return SendMessageToRemoteFinal(clientConnection, response, requestId);
+}

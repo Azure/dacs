@@ -221,6 +221,15 @@ TEST_F(LocatorRequestTest, EveryHandlerEchoesTheRequestId)
         EXPECT_EQ(registered.requestid(), id);
         EXPECT_EQ(registered.result(), LocatorRegisterResponse::SUCCESS);
 
+        LocatorRegisterChainRequest chain;
+        chain.set_requestid(id);
+        CapturingConnection chainConn;
+        ASSERT_TRUE(HandleLocatorRegisterChain(chainConn, chain));
+        LocatorRegisterChainResponse chained;
+        ASSERT_TRUE(chainConn.DecodeResponse(chained));
+        EXPECT_EQ(chained.requestid(), id);
+        EXPECT_EQ(chained.result(), LocatorRegisterChainResponse::SUCCESS);
+
         for (bool present : {true, false})
         {
             SCOPED_TRACE(present);
@@ -307,6 +316,75 @@ TEST_F(LocatorRequestTest, RegisterForwardsParentAndRoot)
     EXPECT_EQ(found.replicas(0).registrationgeneration(), response.registrationgeneration());
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+// The batch chain-registration handler registers every block of the chain in a single RPC, and
+// records each block's place in the prefix tree.
+TEST_F(LocatorRequestTest, RegisterChainPopulatesEveryBlock)
+{
+    const std::string strRoot = "b:0000000000000200";
+    const std::string strMid = "b:0000000000000201";
+    const std::string strLeaf = "b:0000000000000202";
+
+    LocatorRegisterChainRequest request;
+    request.set_requestid("req-chain-1");
+
+    struct Spec
+    {
+        std::string strKey;
+        std::string strParent;
+        std::string strRoot;
+        uint32_t nNodeId;
+        uint64_t nContentSize;
+    };
+    const std::vector<Spec> specs = {
+        {strRoot, "", "", 1, 100},
+        {strMid, strRoot, strRoot, 2, 200},
+        {strLeaf, strMid, strRoot, 3, 300},
+    };
+
+    for (const auto& spec : specs)
+    {
+        auto* entry = request.add_entries();
+        entry->set_key(spec.strKey);
+        entry->set_parenthash(spec.strParent);
+        entry->set_roothash(spec.strRoot);
+        *entry->mutable_replica() = MakeReplica(spec.nNodeId, spec.nContentSize);
+    }
+
+    CapturingConnection conn;
+    ASSERT_TRUE(HandleLocatorRegisterChain(conn, request));
+
+    LocatorRegisterChainResponse response;
+    ASSERT_TRUE(conn.DecodeResponse(response));
+    EXPECT_EQ(response.result(), LocatorRegisterChainResponse::SUCCESS);
+
+    for (const auto& spec : specs)
+    {
+        auto entry = kvclient::GetServerLocatorCache().Lookup(spec.strKey);
+        ASSERT_TRUE(entry.has_value()) << "missing key " << spec.strKey;
+        EXPECT_EQ(entry->m_strParentKey, spec.strParent);
+        EXPECT_EQ(entry->m_strRootKey, spec.strRoot);
+        ASSERT_EQ(entry->m_vReplicas.size(), 1u);
+        EXPECT_EQ(entry->m_vReplicas[0].m_nNodeId, spec.nNodeId);
+        EXPECT_EQ(entry->m_vReplicas[0].m_nContentSize, spec.nContentSize);
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+// An empty chain is a well-formed no-op that still returns SUCCESS.
+TEST_F(LocatorRequestTest, RegisterChainEmptyIsSuccess)
+{
+    LocatorRegisterChainRequest request;
+    request.set_requestid("req-chain-empty");
+
+    CapturingConnection conn;
+    ASSERT_TRUE(HandleLocatorRegisterChain(conn, request));
+
+    LocatorRegisterChainResponse response;
+    ASSERT_TRUE(conn.DecodeResponse(response));
+    EXPECT_EQ(response.result(), LocatorRegisterChainResponse::SUCCESS);
+}
+
 TEST_F(LocatorRequestMetricsTest, ConditionalUnregisterPreservesNewRegistrationsAndOtherReplicas)
 {
     for (bool radix : {false, true})
@@ -381,6 +459,42 @@ TEST_F(LocatorRequestMetricsTest, ConditionalUnregisterPreservesNewRegistrations
         EXPECT_TRUE(locator.Lookup("child"));
         EXPECT_EQ(m_notFound.Value(), notFoundBefore + 3);
     }
+}
+
+TEST_F(LocatorRequestMetricsTest, RejectedChainKeepsAppliedPrefixAndUpdatesGauges)
+{
+    UseRadixBackend();
+    RegisterBlock("conflict", "", "", 1, 100);
+    LocatorRegisterChainRequest request;
+    request.set_requestid("partly-applied");
+    const std::vector<std::string> keys{"first", "conflict", "after"};
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        auto* entry = request.add_entries();
+        entry->set_key(keys[i]);
+        if (i > 0)
+        {
+            entry->set_parenthash(keys[i - 1]);
+            entry->set_roothash(keys[0]);
+        }
+        *entry->mutable_replica() = MakeReplica(1, 100);
+    }
+    CapturingConnection conn;
+    ASSERT_TRUE(HandleLocatorRegisterChain(conn, request));
+    LocatorRegisterChainResponse response;
+    ASSERT_TRUE(conn.DecodeResponse(response));
+    EXPECT_EQ(response.result(), LocatorRegisterChainResponse::CONFLICT);
+    EXPECT_EQ(response.requestid(), request.requestid());
+    EXPECT_EQ(response.registrationgenerations_size(), 0);
+    auto& locator = kvclient::GetServerLocatorCache();
+    EXPECT_TRUE(locator.Lookup("first"));
+    EXPECT_FALSE(locator.Lookup("after"));
+    const auto conflict = locator.Lookup("conflict");
+    ASSERT_TRUE(conflict);
+    EXPECT_TRUE(conflict->m_strParentKey.empty());
+    EXPECT_TRUE(conflict->m_strRootKey.empty());
+    EXPECT_EQ(m_entries.Value(), 2);
+    EXPECT_EQ(m_replicas.Value(), 2);
 }
 
 TEST_F(LocatorRequestTest, ConflictingPerKeyRegistrationPreservesExistingEntry)
