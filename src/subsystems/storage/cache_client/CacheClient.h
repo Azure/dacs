@@ -173,6 +173,21 @@ CacheClientStatus Initialize(
 CacheClientStatus Shutdown(void);
 //---------------------------------------------------------------------------------------------------------------------
 /**
+ * Copies an atomic snapshot of the cache-server ring into a packed sequence of null-terminated
+ * hostnames, followed by an additional null terminator.
+ *
+ * Call with strServers set to NULL to query the required buffer size. If the supplied buffer is
+ * too small, INVALID_ARGUMENT is returned and nLength is updated with the required size so callers
+ * can retry if the ring grew between calls.
+ *
+ * @param strServers Output buffer, or NULL to query the required size
+ * @param nLength Input buffer size and output number of bytes written or required
+ */
+CacheClientStatus GetCacheServerHostnames(
+    /*[outopt]*/ char* strServers,
+    /*[inout] */ uint64_t* nLength);
+//---------------------------------------------------------------------------------------------------------------------
+/**
  * Uploads nLength bytes of data from pBuffer to the cache server and associates it with the key strCacheKey.
  * Split larger buffers into chunks of at most MAX_BUFFER_SIZE_BYTES (256 MiB) and upload each chunk separately.
  * 

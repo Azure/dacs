@@ -91,6 +91,10 @@ class CacheClientImpl
     CacheClientStatus DeleteByLastAccessTime(/*[in]*/ const char* lastAccessTime,
                                   /*[inopt]*/ const char* strCorrelationId = nullptr);
 
+    CacheClientStatus GetCacheServerHostnames(
+        /*[outopt]*/ char* strServers,
+        /*[inout] */ uint64_t* nLength) const;
+
     bool IsInitialized() const;
 
   private:
@@ -99,7 +103,7 @@ class CacheClientImpl
     static constexpr ChecksumAlgorithm DEFAULT_CHECKSUM_ALGORITHM = ChecksumAlgorithm::XXHASH32;
     
     std::atomic<bool> m_bInitialized;
-    std::shared_mutex m_clientMutex;
+    mutable std::shared_mutex m_clientMutex;
     bool m_bEnableIB;
     bool m_bEnableCalculateChecksum;
     bool m_bEnableValidateChecksum;
