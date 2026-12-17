@@ -71,6 +71,7 @@ target_include_directories(${CACHE_SERVER_EXEC} PRIVATE
     ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common
     ${CMAKE_SOURCE_DIR}/src/subsystems/storage/utils
     ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common/proto/compiled
+    ${CMAKE_SOURCE_DIR}/src/subsystems/storage/locator
     ${CMAKE_CURRENT_LIST_DIR}
     ./operations
     ./utils
@@ -90,6 +91,7 @@ SET_TARGET_PROPERTIES(staticprotobuf PROPERTIES
 add_dependencies(${CACHE_SERVER_EXEC}
     StorageCommon
     CacheProto
+    DACSLocator
     diagnostics
     storage_utils
 )
@@ -99,6 +101,7 @@ target_link_libraries(CacheServer
     StorageMetrics
     CacheProto
     storage_utils
+    DACSLocator
     xxhash
     stdc++fs
     dl

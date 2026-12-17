@@ -19,6 +19,8 @@
 #include "HandleRequest.h"
 #include "CacheManager.h"
 #include "SnapshotManager.h"
+#include "ServerLocatorCache.h"
+#include "LocatorEntry.h"
 #include "SocketConnection.h"
 #include "IBManager.h"
 #include "cache.pb.h"
@@ -57,6 +59,30 @@ using namespace std;
 using namespace cache;
 //---------------------------------------------------------------------------------------------------------------------
 void CacheServerMetricsBackgroundThread();
+
+namespace
+{
+uint32_t GetLocatorEnv(const char* strName, uint32_t nDefault, bool bAllowZero)
+{
+    const char* strValue = std::getenv(strName);
+    if (strValue == nullptr || *strValue == '\0')
+    {
+        return nDefault;
+    }
+
+    char* strEnd = nullptr;
+    errno = 0;
+    const unsigned long nValue = std::strtoul(strValue, &strEnd, 10);
+    if (errno != 0 || strEnd == strValue || *strEnd != '\0' ||
+        (!bAllowZero && nValue == 0) || nValue > std::numeric_limits<uint32_t>::max())
+    {
+        LOG_WARN("Invalid {} value '{}'; using {}", strName, strValue, nDefault);
+        return nDefault;
+    }
+
+    return static_cast<uint32_t>(nValue);
+}
+} // namespace
 //---------------------------------------------------------------------------------------------------------------------
 namespace
 {
@@ -593,6 +619,16 @@ int main(int argc, char *argv[])
     CacheManager::GetInstance().StartCacheCleanupWorker(serverArgs.cacheTTLWindowSeconds);
 
     InitializeUtils();
+
+    const uint32_t nLocatorNodeId = GetLocatorEnv("TACHYONKV_LOCATOR_NODE_ID", 0, true);
+    const uint32_t nLocatorNumNodes = GetLocatorEnv("TACHYONKV_LOCATOR_NUM_NODES", 1, false);
+    const char* strLocatorIndex = std::getenv("CACHESERVER_LOCATOR_INDEX");
+    const std::string strLocatorIndexBackend = strLocatorIndex != nullptr ? strLocatorIndex : "";
+    kvclient::InitServerLocatorCache(strLocatorIndexBackend, nLocatorNodeId, nLocatorNumNodes);
+    LOG_INFO("Initialized locator cache: nodeId={}, numNodes={}, index={}",
+             nLocatorNodeId,
+             nLocatorNumNodes,
+             strLocatorIndexBackend.empty() ? "flatmap" : strLocatorIndexBackend);
 
     std::unique_ptr<std::thread> snapshotThread;
     if (SnapshotManager::GetInstance().IsSnapshotEnabled())
