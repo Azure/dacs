@@ -29,6 +29,9 @@ namespace kvclient
 {
     LocatorCache& GetServerLocatorCache();
 
+    // Replica expiry is an absolute UNIX timestamp supplied by another host.
+    uint64_t LocatorNowMs();
+
     // Initialise the server locator cache with the default backend (FlatMapIndex).
     void InitServerLocatorCache(uint32_t nNodeId, uint32_t nNumNodes);
 
