@@ -75,6 +75,9 @@ bin/<BUILD_TYPE>/<BUILD_ARCH>/native-storage/storage/
 For example, the default x86-64 debug build writes native binaries and
 libraries under `bin/Debug/amd64/native-storage/storage/`.
 
+`make build` also publishes the merged static client archive at
+`bin/<BUILD_TYPE>/<BUILD_ARCH>/native-storage-cache-client/libCacheClientStaticLib.a`.
+
 To remove native build output:
 
 ```bash
@@ -92,6 +95,97 @@ prepared in `/dependency` when the native build image is created.
 tools, libraries, and populated `/dependency` tree supplied by the native
 build image. Use this mode inside the devcontainer, not on an otherwise clean
 host.
+
+### Embed DACS storage targets in another CMake build
+
+Parent projects can add `src/subsystems/storage` as a subdirectory. Configure
+the component options before calling `add_subdirectory`. The parent must
+provide the same native dependencies and imported targets as the DACS root
+build, so this mode is intended for builds that already use the DACS native
+dependency environment:
+
+```cmake
+set(DACS_BUILD_CACHE_CLIENT ON)
+set(DACS_BUILD_CACHE_SERVER OFF)
+set(DACS_BUILD_STORAGE_INTERCEPT OFF)
+set(DACS_BUILD_LIVENESS_PROBE OFF)
+set(DACS_BUILD_TESTS OFF)
+set(DACS_BUILD_TOOLS OFF)
+
+add_subdirectory(
+    "${DACS_SOURCE_DIR}/src/subsystems/storage"
+    "${CMAKE_BINARY_DIR}/dacs-storage")
+```
+
+This configuration exposes `DACS::CacheProto`, `DACS::Locator`,
+`DACS::CacheClient` and `DACS::CacheClientShared`. Enabling interception or
+the server also exposes `DACS::StorageRemoteClient` or `DACS::CacheServer`.
+
+Disabling the cache client also skips interception and the liveness probe.
+Tools that depend on a disabled component are omitted.
+
+### Install and consume the cache client package
+
+Enable `DACS_INSTALL_SDK` to install the cache client libraries, public header,
+and CMake package metadata. The native build image supplies static curl and
+OpenSSL. To use system libraries instead, pass `-DDACS_STATIC_TLS=OFF`.
+
+```bash
+cmake \
+  -S . \
+  -B build/dacs-sdk \
+  -DDACS_BUILD_CACHE_SERVER=OFF \
+  -DDACS_BUILD_STORAGE_INTERCEPT=OFF \
+  -DDACS_BUILD_LIVENESS_PROBE=OFF \
+  -DDACS_BUILD_TESTS=OFF \
+  -DDACS_BUILD_TOOLS=OFF \
+  -DDACS_INSTALL_SDK=ON \
+  -DCMAKE_INSTALL_PREFIX=/path/to/dacs-sdk
+cmake --build build/dacs-sdk
+cmake --install build/dacs-sdk
+```
+
+Consumers can then locate the installed package and link either the shared or
+merged static cache client. The package also exports the protobuf and locator
+targets used by higher-level clients:
+
+```cmake
+find_package(DACS CONFIG REQUIRED COMPONENTS Proto Locator)
+
+target_link_libraries(my_target PRIVATE
+    DACS::CacheClientShared
+    DACS::CacheProto
+    DACS::Locator)
+```
+
+Standalone CMake builds omit the merged archive by default. To include it,
+add `-DDACS_BUILD_CACHE_CLIENT_STATIC_ARCHIVE=ON` to the SDK configuration
+above and use a static Protobuf build. Request the `Static` component in the
+consuming project:
+
+```cmake
+find_package(DACS CONFIG REQUIRED COMPONENTS Static)
+
+target_link_libraries(my_target PRIVATE DACS::CacheClient)
+```
+
+When `DACS_BUILD_STORAGE_INTERCEPT=ON`, request the `StorageRemote` component
+to consume the Blob/remote-storage interface:
+
+```cmake
+find_package(DACS CONFIG REQUIRED COMPONENTS StorageRemote)
+
+target_link_libraries(my_target PRIVATE DACS::StorageRemoteClient)
+```
+
+The package requires Protobuf and Threads. The `Static` component additionally
+requires OpenTelemetry C++, CURL, OpenSSL, `uuid`, `jsoncpp`, and `xxhash`.
+Their installation prefixes must be available through `CMAKE_PREFIX_PATH`
+or CMake's standard library search locations.
+
+Set `DACS_DIR` to the directory containing `DACSConfig.cmake`, or add the
+installation prefix to `CMAKE_PREFIX_PATH` if it is outside CMake's default
+search locations.
 
 ## Build the Go cache controller
 
