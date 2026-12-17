@@ -589,7 +589,10 @@ void CacheManager::ScanForSnapshotConsistency(const Snapshot& snapshot)
 
         LOG_INFO("Deleted {} files on disk not found in snapshot. bucket: {}", nDeletedFromDisk, bucket);
 
-        // Delete from cache index the files present in snapshot but not found on disk
+        // Delete from cache index the files present in snapshot but not found on disk.
+        // Only adjust the size counter for entries that are actually in the cache map
+        // (i.e., were loaded by InitializeFromSnapshot). Expired entries are skipped
+        // during snapshot load, so subtracting their size would cause counter underflow.
         int nDeletedFromCacheIndex = 0;
         unordered_map<string, unordered_set<string>> groupIDMapEntriesToCleanup;
         std::unique_lock lock(m_vCacheInfoMapMutex[bucketIndex]);
@@ -599,9 +602,18 @@ void CacheManager::ScanForSnapshotConsistency(const Snapshot& snapshot)
             if (filesOnDisk.find(fileInSnapshot) == filesOnDisk.end())
             {
                 LOG_INFO("File in snapshot not found on disk. bucket: {}, filename: {}", bucket, fileInSnapshot);
+
+                auto nErased = m_vCacheInfoMap[bucketIndex].erase(fileInSnapshot);
+                if (nErased == 0)
+                {
+                    // Entry was not in the cache map (e.g., skipped during snapshot
+                    // load because its TTL had expired, or already cleaned up by
+                    // another thread). Skip counter adjustment to avoid underflow.
+                    continue;
+                }
+
                 nDeletedFromCacheIndex++;
 
-                m_vCacheInfoMap[bucketIndex].erase(fileInSnapshot);
                 if (snapshotBucket.entries(fileIndex).expirytimestamp() > 0)
                 {
                     m_vCacheTTLMap[bucketIndex][static_cast<time_t>(snapshotBucket.entries(fileIndex).expirytimestamp())].remove(fileInSnapshot);
