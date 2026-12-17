@@ -14,6 +14,7 @@
 
 add_library(DACSLocator STATIC
     ILocatorIndex.cpp
+    FlatMapIndex.cpp
 )
 
 target_include_directories(DACSLocator
