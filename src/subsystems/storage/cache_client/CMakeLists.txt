@@ -169,3 +169,14 @@ add_custom_command(
         ${CMAKE_REMOTE_PUBLISH_DIRECTORY}
     COMMAND ${CMAKE_COMMAND} -E copy ${DACS_SOURCE_ROOT}/src/subsystems/storage/cache_client/CacheClient.h
         ${CMAKE_REMOTE_PUBLISH_DIRECTORY}/)
+
+if(DACS_INSTALL_SDK)
+    install(TARGETS CacheClientSharedLib
+        EXPORT DACSTargets
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/dacs/cache_client)
+    install(FILES CacheClient.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/dacs/cache_client)
+endif()
