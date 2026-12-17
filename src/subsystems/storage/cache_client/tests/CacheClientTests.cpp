@@ -33,6 +33,7 @@
 #include "CacheUtils.h"
 #include "ChecksumFactory.h"
 #include "CommonLogger.h"
+#include "hashing/ConsistentHasher.h"
 #include "LogUtils.h"
 //---------------------------------------------------------------------------------------------------------------------
 using namespace std;
@@ -460,6 +461,55 @@ TEST_P(CacheClientTests, Initialization)
                              retryConfig));
     }
 }   
+//---------------------------------------------------------------------------------------------------------------------
+static void CheckTargetedIO(uint32_t port)
+{
+    // Only the non-owner is reachable. Falling back to hash routing must fail the test.
+    const char* servers[] = {"owner.invalid", "127.0.0.1"};
+    ConsistentHasher ring;
+    ring.UpdateServers({servers[0], servers[1]});
+    std::string key = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    while (key.size() < 127 && ring.GetServer(key) != servers[0])
+    {
+        key.push_back('x');
+    }
+    ASSERT_EQ(servers[0], ring.GetServer(key));
+    ASSERT_EQ(CacheClientStatus::SUCCESS,
+              Initialize(servers, 2, port, false, false, false, nullptr, nullptr, true,
+                         CacheClientRetryConfig{1, 1, 1}, false, 0, nullptr, CHECKSUM_METADATA_OPTIONAL));
+
+    const std::string value = "targeted payload";
+    ASSERT_EQ(CacheClientStatus::SUCCESS,
+              UploadToServer(servers[1], key.c_str(), value.data(), value.size(), 0, nullptr, nullptr, nullptr));
+    std::string buffer(value.size(), '\0');
+    uint64_t length = buffer.size();
+    ASSERT_EQ(CacheClientStatus::SUCCESS,
+              DownloadFromServer(servers[1], key.c_str(), buffer.data(), &length, nullptr, nullptr));
+    EXPECT_EQ(value.size(), length);
+    EXPECT_EQ(value, buffer);
+
+    length = 4;
+    ASSERT_EQ(CacheClientStatus::SUCCESS,
+              DownloadRangeFromServer(servers[1], key.c_str(), buffer.data(), 3, &length, nullptr, nullptr));
+    ASSERT_EQ(4u, length);
+    EXPECT_EQ(value.substr(3, 4), buffer.substr(0, length));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST(CacheClientPublicApiTests, TargetedIOBypassesHashOwner)
+{
+    const char* port = getenv("CACHE_SERVER_PORT");
+    if (!port)
+    {
+        GTEST_SKIP() << "CACHE_SERVER_PORT is not set";
+    }
+
+    // Initialize is process-wide and has no reset. Keep the other public API tests independent.
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ASSERT_EXIT({
+        CheckTargetedIO(static_cast<uint32_t>(std::stoul(port)));
+        std::_Exit(HasFailure() ? 1 : 0);
+    }, ::testing::ExitedWithCode(0), "");
+}
 //---------------------------------------------------------------------------------------------------------------------
 TEST(CacheClientPublicApiTests, InitializeRejectsNonNullAuthCredentials)
 {
