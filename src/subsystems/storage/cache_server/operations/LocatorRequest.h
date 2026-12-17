@@ -20,4 +20,6 @@ bool HandleLocatorRegister(IConnection& clientConnection, const cache::LocatorRe
 bool HandleLocatorLookup(IConnection& clientConnection, const cache::LocatorLookupRequest& request);
 bool HandleLocatorRefresh(IConnection& clientConnection, const cache::LocatorRefreshRequest& request);
 bool HandleLocatorUnregister(IConnection& clientConnection, const cache::LocatorUnregisterRequest& request);
+bool HandleLocatorRegisterChain(IConnection& clientConnection,
+                                const cache::LocatorRegisterChainRequest& request);
 //---------------------------------------------------------------------------------------------------------------------
