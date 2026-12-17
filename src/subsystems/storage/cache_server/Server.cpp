@@ -444,9 +444,6 @@ int main(int argc, char *argv[])
 
     int port = serverArgs.port;
     SetCacheRootPath(serverArgs.cacheRootPath);
-    CacheManager::GetInstance().SetCacheSizeLimit(serverArgs.cacheSizeLimitBytes);
-    CacheManager::GetInstance().StartCacheCleanupWorker(serverArgs.cacheTTLWindowSeconds);
-
     InitializeUtils();
 
     const uint32_t nLocatorNodeId = GetLocatorEnv("TACHYONKV_LOCATOR_NODE_ID", 0, true);
@@ -459,6 +456,7 @@ int main(int argc, char *argv[])
              nLocatorNumNodes,
              strLocatorIndexBackend.empty() ? "flatmap" : strLocatorIndexBackend);
 
+    CacheManager::GetInstance().SetCacheSizeLimit(serverArgs.cacheSizeLimitBytes);
     if (SnapshotManager::GetInstance().IsSnapshotEnabled())
     {
         auto snapshot = SnapshotManager::GetInstance().LoadSnapshotOnStartup();
@@ -499,6 +497,7 @@ int main(int argc, char *argv[])
     // ignore signal when write to socket fails, this is handled by -1 return value of the write call
     signal(SIGPIPE, SIG_IGN);
     Metrics::Init();
+    CacheManager::GetInstance().StartCacheCleanupWorker(serverArgs.cacheTTLWindowSeconds);
     StartServer(port);
 }
 //---------------------------------------------------------------------------------------------------------------------

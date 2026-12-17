@@ -38,8 +38,10 @@ class CacheManager
     DACS_FRIEND_TEST(CacheManagerTest, RembemberPendingGroupIdDeletionAfterSnapshotLoad);
     DACS_FRIEND_TEST(CacheManagerTest, TestParseTimeIntervalString);
     DACS_FRIEND_TEST(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval);
+    DACS_FRIEND_TEST(CacheManagerTest, CleanupWorkerReclaimsExpiredLocatorReplicas);
     DACS_FRIEND_TEST(CacheManagerTest, TestEviction);
     DACS_FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
+    DACS_FRIEND_TEST(CacheManagerTest, EvictionUnregistersKVEntriesFromLocator);
 
     public:
         static CacheManager& GetInstance();
@@ -161,6 +163,9 @@ class CacheManager
 
         bool GetLastAccessTimeDistribution(uint64_t distributionBucketIntervalInSeconds,
                                            ::google::protobuf::Map<int64_t, uint64_t>& lastAccessTimeDistributionMap) const;
+
+        // True if the entry has the KV client's "dacs_kv" upload tag and so has a locator entry.
+        static bool IsKVCacheEntry(const ::google::protobuf::Map<std::string, std::string>& metadata);
 
       private:
         CacheManager();
