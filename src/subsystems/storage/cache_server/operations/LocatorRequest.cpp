@@ -151,6 +151,53 @@ bool HandleLocatorUnregister(IConnection& clientConnection, const LocatorUnregis
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+bool HandleLocatorPrefixLookup(IConnection& clientConnection,
+                               const LocatorPrefixLookupRequest& request)
+{
+    const std::string& requestId = request.requestid();
+    LocatorPrefixLookupResponse response;
+    response.set_requestid(requestId);
+
+    LOG_DEBUG_REQID_STR("LocatorPrefixLookup keys_size={}", requestId, request.keys_size());
+
+    // The request carries storage_key() strings in chain order, along with the storage_key of
+    // the parent of the first block (empty when the chain roots at the caller).
+    std::vector<std::string> vStorageKeys;
+    vStorageKeys.reserve(static_cast<std::size_t>(request.keys_size()));
+    for (const auto& strKey : request.keys())
+    {
+        vStorageKeys.push_back(strKey);
+    }
+
+    auto prefixResult = GetServerLocatorCache().PrefixLookup(request.baseparenthash(), vStorageKeys, LocatorNowMs());
+
+    response.set_result(LocatorPrefixLookupResponse::SUCCESS);
+
+    // The walk truncated the chain at the first missing/expired block and chose one live replica
+    // per matched block, so this is a pure projection with no replica re-scan. A cache-tier replica
+    // is reported as node_replica (route to that node); the durable blob replica is reported as
+    // blob_ref, an existence marker whose location the client derives from the key.
+    for (const auto& replica : prefixResult.selected)
+    {
+        auto* pOutEntry = response.add_matched();
+        pOutEntry->set_content_size(replica.m_nContentSize);
+        if (replica.m_tier == ReplicaTier::Blob)
+        {
+            pOutEntry->mutable_blob_ref();   // existence marker; blob_path stays empty (derived client-side)
+        }
+        else
+        {
+            pOutEntry->mutable_node_replica()->set_node_id(replica.m_nNodeId);
+            pOutEntry->mutable_node_replica()->set_registrationgeneration(replica.m_nRegistrationGeneration);
+        }
+    }
+
+    response.set_matched_count(static_cast<uint32_t>(response.matched_size()));
+
+    return SendMessageToRemoteFinal(clientConnection, response, requestId);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 bool HandleLocatorRegisterChain(IConnection& clientConnection,
                                 const LocatorRegisterChainRequest& request)
 {

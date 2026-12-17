@@ -111,6 +111,10 @@ bool HandleRequest(IConnection& clientConnection,
     {
         bRet = HandleLocatorUnregister(clientConnection, request.locatorunregisterrequest());
     }
+    else if (eRequestType == Request::kLocatorprefixlookuprequest)
+    {
+        bRet = HandleLocatorPrefixLookup(clientConnection, request.locatorprefixlookuprequest());
+    }
     else if (eRequestType == Request::kLocatorregisterchainrequest)
     {
         bRet = HandleLocatorRegisterChain(clientConnection, request.locatorregisterchainrequest());
