@@ -10,6 +10,10 @@ set(DACS_Shared_FOUND TRUE)
 set(DACS_Proto_FOUND TRUE)
 set(DACS_Locator_FOUND TRUE)
 
+if(TARGET DACS::StorageRemoteClient)
+    set(DACS_StorageRemote_FOUND TRUE)
+endif()
+
 if("Static" IN_LIST DACS_FIND_COMPONENTS)
     find_dependency(CURL REQUIRED)
     find_dependency(OpenSSL REQUIRED)
