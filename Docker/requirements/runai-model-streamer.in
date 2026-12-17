@@ -1,4 +1,9 @@
+# Installed into the same environment as cache-client.txt; keep shared pins aligned.
+-c cache-client.txt
 pyjwt[crypto]==2.15.1
 runai-model-streamer==0.17.3
 runai-model-streamer-azure==0.17.3
-torch==2.15.0
+# PyTorch requires setuptools at runtime; keep a patched standalone copy.
+setuptools>=84.1.0
+# Python 3.10 CPU build; torch 2.15+ requires Python 3.11.
+torch==2.14.0+cpu

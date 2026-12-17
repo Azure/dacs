@@ -234,6 +234,9 @@ jobs:
       - name: Run unit tests with coverage (native + Go + Rust)
         run: make test-native test-go test-rust-client
 
+      - name: Run scenario provisioning tests
+        run: python3 -m unittest discover -s test/pkg/scenario/tests -p test_provision.py -v
+
       - name: Save coverage ccache
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

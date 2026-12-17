@@ -26,6 +26,31 @@ RUN git init /src/blobfuse2 && \
 WORKDIR /src/blobfuse2
 RUN CGO_ENABLED=1 GOTOOLCHAIN=local go build -o /out/blobfuse2
 
+# Install Python dependencies into a virtualenv in a separate stage, then remove
+# pip so the installer and its vendored dependencies never reach the runtime
+# image. Use the runtime base image so the venv's interpreter path matches.
+FROM mcr.microsoft.com/mirror/docker/library/ubuntu:22.04@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb AS python-builder
+ARG UBUNTU_ARCHIVE_MIRROR=""
+RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
+        sed -i "s|http://archive.ubuntu.com/ubuntu|${UBUNTU_ARCHIVE_MIRROR}|g" /etc/apt/sources.list; \
+    fi && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+    python3 python3-venv python3-dev build-essential libopenmpi-dev && \
+    rm -rf /var/lib/apt/lists/*
+COPY requirements/cache-client.txt requirements/runai-model-streamer.txt /tmp/requirements/
+# Install both lock files in one resolver run so conflicting pins fail the build.
+RUN --mount=type=secret,id=pip_index_url,required=false \
+    if [ -f /run/secrets/pip_index_url ]; then \
+        export PIP_INDEX_URL="$(cat /run/secrets/pip_index_url)"; \
+    fi && \
+    python3 -m venv /opt/cache-client-python && \
+    /opt/cache-client-python/bin/python -m pip install --no-cache-dir --require-hashes \
+        -r /tmp/requirements/cache-client.txt \
+        -r /tmp/requirements/runai-model-streamer.txt && \
+    /opt/cache-client-python/bin/python -m pip check && \
+    /opt/cache-client-python/bin/python -m pip uninstall --yes pip
+
 FROM mcr.microsoft.com/mirror/docker/library/ubuntu:22.04@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb AS runtime
 
 ARG UBUNTU_ARCHIVE_MIRROR=""
@@ -42,7 +67,6 @@ RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
     apt-get upgrade -yq && \
     apt-get install -yq \
     python3 \
-    python3-pip \
     libjsoncpp-dev \
     libcurl4-openssl-dev \
     libibverbs-dev \
@@ -76,15 +100,12 @@ RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
     # the image. sshd uses the per-job mounted key instead (see below).
     rm -f /etc/ssh/ssh_host_*
 
-COPY requirements/cache-client.txt /tmp/cache-client-requirements.txt
-COPY requirements/runai-model-streamer.txt /app/runai-model-streamer-requirements.txt
-RUN --mount=type=secret,id=pip_index_url,required=false \
-    if [ -f /run/secrets/pip_index_url ]; then \
-        export PIP_INDEX_URL="$(cat /run/secrets/pip_index_url)"; \
-    fi && \
-    python3 -m pip install --no-cache-dir --require-hashes \
-        -r /tmp/cache-client-requirements.txt && \
-    rm /tmp/cache-client-requirements.txt
+# Workloads use this preinstalled environment; it has no package installer.
+# SSH sessions started by the MPI operator take PATH from /etc/environment.
+COPY --from=python-builder /opt/cache-client-python /opt/cache-client-python
+ENV PATH="/opt/cache-client-python/bin:${PATH}"
+RUN sed -i 's|^PATH="|PATH="/opt/cache-client-python/bin:|' /etc/environment && \
+    grep -q '^PATH="/opt/cache-client-python/bin:' /etc/environment
 
 RUN curl --fail --silent --show-error --location \
         https://packages.microsoft.com/keys/microsoft.asc \
@@ -145,6 +166,15 @@ COPY ./storage/libStorageIntercept.so /app/py_dacs_client/libStorageIntercept.so
 RUN chmod +x \
     /app/CacheStorageClient \
     /app/DeleteClient \
-    /app/PerfClient
+    /app/PerfClient && \
+    PYTHONPATH=/app python3 -c 'from py_dacs_client.dacs_client import DACSCacheClient'
+
+# Verify the final image offline: pinned packages import at their locked
+# versions, and no installer or superseded setuptools remains.
+RUN --mount=type=bind,source=verify-cache-client-python.py,target=/tmp/verify-cache-client-python.py \
+    --mount=type=bind,source=requirements,target=/tmp/requirements \
+    python3 /tmp/verify-cache-client-python.py \
+        /tmp/requirements/cache-client.txt \
+        /tmp/requirements/runai-model-streamer.txt
 
 WORKDIR /root

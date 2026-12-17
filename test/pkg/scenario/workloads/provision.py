@@ -26,7 +26,6 @@ Environment variables:
 
 import glob
 import os
-import subprocess
 import sys
 
 import blobfile
@@ -63,17 +62,16 @@ def main():
     except Exception as e:
         print(f"No existing data found ({e}), will download from HF", flush=True)
 
-    # Install huggingface_hub if not present
     try:
-        import huggingface_hub
-    except ImportError:
-        print("Installing huggingface_hub...", flush=True)
-        subprocess.check_call(
-            [sys.executable, "-m", "pip", "install", "--quiet", "huggingface_hub"]
+        from huggingface_hub import snapshot_download
+    except ImportError as e:
+        print(
+            f"ERROR: Hugging Face dependencies are unavailable ({e}). "
+            "Use a rebuilt cache-test-client image with preinstalled scenario "
+            "dependencies; runtime package installation is disabled.",
+            flush=True,
         )
-        import huggingface_hub
-
-    from huggingface_hub import snapshot_download
+        sys.exit(1)
 
     print(f"\nDownloading model from Hugging Face: {hf_repo}", flush=True)
     try:
