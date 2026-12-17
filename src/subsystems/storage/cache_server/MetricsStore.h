@@ -55,6 +55,13 @@ class MetricsStore
         "Ibinit",
         "Getcachelastaccesstimedistributionrequest",
         "Getcacheservers",
+        "Reserved10",
+        "LocatorRegister",
+        "LocatorLookup",
+        "LocatorRefresh",
+        "LocatorUnregister",
+        "LocatorPrefixLookup",
+        "LocatorRegisterChain",
     };
     constexpr static std::array<const char*, (int)ResponseCode::END_MARKER> m_arrResponseCodes = {
       "Success",
