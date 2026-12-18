@@ -379,8 +379,8 @@ helm get manifest dacs -n cache-server | grep CustomResourceDefinition
 Run the offline chart rendering tests from the repository root:
 
 ```bash
-helm dependency build ./helm/cache-server
-go test -tags=charttests ./src/subsystems/cache-controller/charts -count=1
+helm dependency build ./src/subsystems/cache-controller/charts/dacs --skip-refresh
+GOWORK=off go test -C ./src/subsystems/cache-controller -tags=charttests ./charts -count=1
 ```
 
 The helper-isolation regression compares standalone and umbrella renders with
