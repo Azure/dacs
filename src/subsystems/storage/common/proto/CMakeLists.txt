@@ -12,38 +12,38 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-project(cache_proto LANGUAGES CXX C)
-cmake_minimum_required(VERSION 3.10)
+set(_cache_proto_output_dir "${CMAKE_CURRENT_BINARY_DIR}/compiled")
+set(_cache_proto_source "${_cache_proto_output_dir}/cache.pb.cc")
+set(_cache_proto_header "${_cache_proto_output_dir}/cache.pb.h")
 
-set(CMAKE_REMOTE_PUBLISH_DIRECTORY "${CMAKE_REMOTE_PUBLISH_DIRECTORY}-storage/storage")
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}-storage/storage")
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}-storage/storage")
+add_custom_command(
+    OUTPUT "${_cache_proto_source}" "${_cache_proto_header}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_cache_proto_output_dir}"
+    COMMAND $<TARGET_FILE:protobuf::protoc>
+        --proto_path=${CMAKE_CURRENT_LIST_DIR}
+        --cpp_out=${_cache_proto_output_dir}
+        "${CMAKE_CURRENT_LIST_DIR}/cache.proto"
+    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/cache.proto" protobuf::protoc
+    VERBATIM)
 
-message("Current CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
-message("Current CMAKE_LIBRARY_OUTPUT_DIRECTORY from ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
-message("Current CMAKE_REMOTE_PUBLISH_DIRECTORY ${CMAKE_REMOTE_PUBLISH_DIRECTORY}")
+add_library(CacheProto STATIC "${_cache_proto_source}")
+set_target_properties(CacheProto PROPERTIES
+    POSITION_INDEPENDENT_CODE ON)
 
-set(CMAKE_CXX_FLAGS " ${CMAKE_CXX_FLAGS_INIT} -fPIC")
+# protoc 3.0 output is third-party code and does not satisfy the project's
+# conversion warnings, so treat it like a system dependency.
+target_compile_options(CacheProto PRIVATE -Wno-conversion -Wno-sign-conversion
+    $<$<CXX_COMPILER_ID:Clang>:-Wno-shorten-64-to-32>)
 
-# Generate protobuf source files
-execute_process(COMMAND mkdir -p ${CMAKE_CURRENT_LIST_DIR}/compiled)
-execute_process(
-    COMMAND /opt/protobufstatic-3.0.0/bin/protoc
-                --proto_path=${CMAKE_CURRENT_LIST_DIR} 
-                --cpp_out=${CMAKE_CURRENT_LIST_DIR}/compiled/
-                ${CMAKE_CURRENT_LIST_DIR}/cache.proto)
+target_include_directories(CacheProto SYSTEM
+    PUBLIC
+        $<BUILD_INTERFACE:${_cache_proto_output_dir}>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/dacs/proto>)
 
-include_directories(${CMAKE_CURRENT_LIST_DIR}/compiled
-                    /opt/protobufstatic-3.0.0/include
-                    )
+target_link_libraries(CacheProto
+    PUBLIC protobuf::libprotobuf)
 
-add_library(staticprotobuf STATIC IMPORTED)
+set_target_properties(CacheProto PROPERTIES
+    EXPORT_NAME CacheProto)
 
-add_library(CacheProto STATIC ${CMAKE_CURRENT_LIST_DIR}/compiled/cache.pb.cc)
-
-target_include_directories(CacheProto PUBLIC ${CMAKE_CURRENT_LIST_DIR}/compiled)
-
-set_target_properties(staticprotobuf PROPERTIES
-        IMPORTED_LOCATION /opt/protobufstatic-3.0.0/lib/libprotobuf.a)
-
-target_link_libraries(CacheProto staticprotobuf)
+add_library(DACS::CacheProto ALIAS CacheProto)

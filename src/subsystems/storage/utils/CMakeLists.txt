@@ -35,6 +35,10 @@ target_link_libraries(storage_utils PRIVATE diagnostics)
 target_link_libraries(storage_utils PRIVATE Threads::Threads)
 
 # Storage utils unit tests
+if(NOT DACS_BUILD_TESTS)
+    return()
+endif()
+
 enable_testing()
 
 file(GLOB STORAGE_UTILS_TEST_SOURCES ./unittest/*cpp)
