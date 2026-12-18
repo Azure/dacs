@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <memory>
 #include <string>
 //---------------------------------------------------------------------------------------------------------------------
@@ -30,6 +31,12 @@ static std::unique_ptr<LocatorCache> s_spServerLocatorCache = std::make_unique<L
 LocatorCache& GetServerLocatorCache()
 {
     return *s_spServerLocatorCache;
+}
+
+uint64_t LocatorNowMs()
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
 }
 
 void InitServerLocatorCache(uint32_t nNodeId, uint32_t nNumNodes)

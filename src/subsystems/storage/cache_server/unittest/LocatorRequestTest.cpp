@@ -11,12 +11,22 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+// Server-handler tests for locator RPCs. These exercise the request handlers over a
+// capturing IConnection (no sockets) and verify both the serialized response and the resulting
+// state in the server locator cache.
+//
+// Tests start with the default flat backend. Chain walks use FlatRadixIndex.
 //---------------------------------------------------------------------------------------------------------------------
 #include <gtest/gtest.h>
 
+#include "LocatorRequest.h"
 #include "ServerLocatorCache.h"
 #include "FlatMapIndex.h"
 #include "FlatRadixIndex.h"
+#include "IConnection.h"
+#include "Constants.h"
+#include "cache.pb.h"
+#include "MetricsStore.h"
 
 #include <chrono>
 #include <future>
@@ -25,6 +35,7 @@
 #include <vector>
 #include <utility>
 //---------------------------------------------------------------------------------------------------------------------
+using namespace cache;
 
 namespace
 {
@@ -35,6 +46,56 @@ uint64_t EpochNowMs()
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch())
             .count());
+}
+
+// Minimal IConnection that captures everything written by the handler so the framed response can
+// be decoded back into a protobuf message.
+class CapturingConnection : public IConnection
+{
+  public:
+    int Read(char*, int) override { return 0; }
+
+    int Write(char* buffer, int size) override
+    {
+        m_written.append(buffer, static_cast<size_t>(size));
+        return size;
+    }
+
+    int WriteFinal(char* buffer, int size) override
+    {
+        m_written.append(buffer, static_cast<size_t>(size));
+        return size;
+    }
+
+    bool Sendfile(int, uint64_t, uint64_t) override { return true; }
+    bool Recvfile(int, uint64_t) override { return true; }
+    int GetId() override { return 4242; }
+
+    // Decode the captured framed response (4-byte length prefix + serialized proto).
+    template <typename TMessage>
+    bool DecodeResponse(TMessage& message) const
+    {
+        if (m_written.size() < static_cast<size_t>(REQUEST_METADATA_SIZE))
+        {
+            return false;
+        }
+        return message.ParseFromArray(m_written.data() + REQUEST_METADATA_SIZE,
+                                      static_cast<int>(m_written.size() - REQUEST_METADATA_SIZE));
+    }
+
+  private:
+    std::string m_written;
+};
+
+LocatorContentReplica MakeReplica(uint32_t nNodeId, uint64_t nContentSize)
+{
+    const uint64_t nNowMs = EpochNowMs();
+    LocatorContentReplica replica;
+    replica.set_nodeid(nNodeId);
+    replica.set_expiresat(nNowMs + 60'000);
+    replica.set_lastrefreshed(nNowMs);
+    replica.set_contentsize(nContentSize);
+    return replica;
 }
 
 } // namespace
@@ -87,6 +148,268 @@ class LocatorRequestTest : public ::testing::Test
         kvclient::GetServerLocatorCache().Register(strKey, strParent, strRoot, replica);
     }
 };
+
+class LocatorRequestMetricsTest : public LocatorRequestTest
+{
+  protected:
+    void SetUp() override
+    {
+        LocatorRequestTest::SetUp();
+        auto& store = MetricsStore::s_instance;
+        m_oldMissing = std::exchange(store.m_pLocatorUnregisterMissingGeneration, &m_missing);
+        m_oldNotFound = std::exchange(store.m_pLocatorUnregisterNotFound, &m_notFound);
+        m_oldEntries = std::exchange(store.m_pLocatorEntryCount, &m_entries);
+        m_oldReplicas = std::exchange(store.m_pLocatorReplicaCount, &m_replicas);
+    }
+
+    void TearDown() override
+    {
+        auto& store = MetricsStore::s_instance;
+        store.m_pLocatorUnregisterMissingGeneration = m_oldMissing;
+        store.m_pLocatorUnregisterNotFound = m_oldNotFound;
+        store.m_pLocatorEntryCount = m_oldEntries;
+        store.m_pLocatorReplicaCount = m_oldReplicas;
+    }
+
+    prometheus::Counter m_missing, m_notFound;
+    prometheus::Gauge m_entries, m_replicas;
+    prometheus::Counter* m_oldMissing = nullptr;
+    prometheus::Counter* m_oldNotFound = nullptr;
+    prometheus::Gauge* m_oldEntries = nullptr;
+    prometheus::Gauge* m_oldReplicas = nullptr;
+};
+
+TEST_F(LocatorRequestTest, LookupOmitsExpiredReplicasBeforeCleanup)
+{
+    LocatorLookupRequest request;
+    request.set_key("key");
+    request.set_requestid("lookup-expiry");
+    RegisterBlock("key", "", "", 1, 100, EpochNowMs() - 1);
+
+    CapturingConnection missing;
+    ASSERT_TRUE(HandleLocatorLookup(missing, request));
+    LocatorLookupResponse response;
+    ASSERT_TRUE(missing.DecodeResponse(response));
+    EXPECT_EQ(response.requestid(), request.requestid());
+    EXPECT_EQ(response.result(), LocatorLookupResponse::NOT_FOUND);
+    EXPECT_EQ(response.replicas_size(), 0);
+
+    RegisterBlock("key", "", "", 2, 100);
+    CapturingConnection found;
+    ASSERT_TRUE(HandleLocatorLookup(found, request));
+    ASSERT_TRUE(found.DecodeResponse(response));
+    EXPECT_EQ(response.result(), LocatorLookupResponse::SUCCESS);
+    ASSERT_EQ(response.replicas_size(), 1);
+    EXPECT_EQ(response.replicas(0).nodeid(), 2u);
+}
+
+TEST_F(LocatorRequestTest, EveryHandlerEchoesTheRequestId)
+{
+    UseRadixBackend();
+    for (const std::string id : {"request-1", "request-2", ""})
+    {
+        SCOPED_TRACE(id);
+        const std::string key = "correlation-" + id;
+        LocatorRegisterRequest reg;
+        reg.set_requestid(id);
+        reg.set_key(key);
+        *reg.mutable_replica() = MakeReplica(1, 100);
+        CapturingConnection registerConn;
+        ASSERT_TRUE(HandleLocatorRegister(registerConn, reg));
+        LocatorRegisterResponse registered;
+        ASSERT_TRUE(registerConn.DecodeResponse(registered));
+        EXPECT_EQ(registered.requestid(), id);
+        EXPECT_EQ(registered.result(), LocatorRegisterResponse::SUCCESS);
+
+        for (bool present : {true, false})
+        {
+            SCOPED_TRACE(present);
+            const std::string lookupKey = present ? key : key + "-missing";
+            LocatorLookupRequest lookup;
+            lookup.set_requestid(id);
+            lookup.set_key(lookupKey);
+            CapturingConnection lookupConn;
+            ASSERT_TRUE(HandleLocatorLookup(lookupConn, lookup));
+            LocatorLookupResponse found;
+            ASSERT_TRUE(lookupConn.DecodeResponse(found));
+            EXPECT_EQ(found.requestid(), id);
+            EXPECT_EQ(found.result(), present ? LocatorLookupResponse::SUCCESS
+                                             : LocatorLookupResponse::NOT_FOUND);
+
+            LocatorRefreshRequest refresh;
+            refresh.set_requestid(id);
+            refresh.set_key(lookupKey);
+            refresh.set_nodeid(1);
+            refresh.set_newexpiresat(EpochNowMs() + 120'000);
+            CapturingConnection refreshConn;
+            ASSERT_TRUE(HandleLocatorRefresh(refreshConn, refresh));
+            LocatorRefreshResponse refreshed;
+            ASSERT_TRUE(refreshConn.DecodeResponse(refreshed));
+            EXPECT_EQ(refreshed.requestid(), id);
+            EXPECT_EQ(refreshed.result(), present ? LocatorRefreshResponse::SUCCESS
+                                                 : LocatorRefreshResponse::NOT_FOUND);
+
+            LocatorUnregisterRequest unregister;
+            unregister.set_requestid(id);
+            unregister.set_key(lookupKey);
+            unregister.set_nodeid(1);
+            unregister.set_expectedregistrationgeneration(registered.registrationgeneration());
+            CapturingConnection unregisterConn;
+            ASSERT_TRUE(HandleLocatorUnregister(unregisterConn, unregister));
+            LocatorUnregisterResponse removed;
+            ASSERT_TRUE(unregisterConn.DecodeResponse(removed));
+            EXPECT_EQ(removed.requestid(), id);
+            EXPECT_EQ(removed.result(), present ? LocatorUnregisterResponse::SUCCESS
+                                               : LocatorUnregisterResponse::NOT_FOUND);
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+// Single registration forwards the new parentHash/rootHash fields into the locator entry.
+TEST_F(LocatorRequestTest, RegisterForwardsParentAndRoot)
+{
+    const std::string strKey = "b:0000000000000101";
+    const std::string strParent = "b:0000000000000100";
+    const std::string strRoot = "b:0000000000000100";
+
+    LocatorRegisterRequest request;
+    request.set_key(strKey);
+    request.set_requestid("req-reg-1");
+    request.set_parenthash(strParent);
+    request.set_roothash(strRoot);
+    *request.mutable_replica() = MakeReplica(/*nNodeId=*/7, /*nContentSize=*/1024);
+
+    CapturingConnection conn;
+    ASSERT_TRUE(HandleLocatorRegister(conn, request));
+
+    LocatorRegisterResponse response;
+    ASSERT_TRUE(conn.DecodeResponse(response));
+    EXPECT_EQ(response.result(), LocatorRegisterResponse::SUCCESS);
+
+    auto entry = kvclient::GetServerLocatorCache().Lookup(strKey);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(entry->m_strParentKey, strParent);
+    EXPECT_EQ(entry->m_strRootKey, strRoot);
+    ASSERT_EQ(entry->m_vReplicas.size(), 1u);
+    EXPECT_EQ(entry->m_vReplicas[0].m_nNodeId, 7u);
+    EXPECT_EQ(entry->m_vReplicas[0].m_nContentSize, 1024u);
+    EXPECT_NE(response.registrationgeneration(), 0u);
+    EXPECT_EQ(entry->m_vReplicas[0].m_nRegistrationGeneration, response.registrationgeneration());
+
+    LocatorLookupRequest lookup;
+    lookup.set_key(strKey);
+    CapturingConnection lookupConn;
+    ASSERT_TRUE(HandleLocatorLookup(lookupConn, lookup));
+    LocatorLookupResponse found;
+    ASSERT_TRUE(lookupConn.DecodeResponse(found));
+    ASSERT_EQ(found.replicas_size(), 1);
+    EXPECT_EQ(found.replicas(0).registrationgeneration(), response.registrationgeneration());
+}
+
+TEST_F(LocatorRequestMetricsTest, ConditionalUnregisterPreservesNewRegistrationsAndOtherReplicas)
+{
+    for (bool radix : {false, true})
+    {
+        SCOPED_TRACE(radix);
+        if (radix)
+            UseRadixBackend();
+        else
+            LocatorRequestTest::SetUp();
+        const auto missingBefore = m_missing.Value();
+        const auto notFoundBefore = m_notFound.Value();
+        auto& locator = kvclient::GetServerLocatorCache();
+        LocatorRegisterRequest reg;
+        reg.set_key("root");
+        *reg.mutable_replica() = MakeReplica(1, 100);
+        const auto registerReplica = [&] {
+            CapturingConnection conn;
+            EXPECT_TRUE(HandleLocatorRegister(conn, reg));
+            LocatorRegisterResponse response;
+            EXPECT_TRUE(conn.DecodeResponse(response));
+            EXPECT_EQ(response.result(), LocatorRegisterResponse::SUCCESS);
+            return response.registrationgeneration();
+        };
+        const auto first = registerReplica();
+        reg.mutable_replica()->set_registrationgeneration(first); // Caller cannot retain an old identity.
+        const auto second = registerReplica();
+        ASSERT_NE(first, second);
+        EXPECT_EQ(m_entries.Value(), 1);
+        EXPECT_EQ(m_replicas.Value(), 1);
+        RegisterBlock("child", "root", "root", 2, 200);
+
+        LocatorUnregisterRequest request;
+        request.set_key("root");
+        request.set_nodeid(1);
+        request.set_requestid("conditional-remove");
+        const auto remove = [&](uint64_t generation) {
+            request.set_expectedregistrationgeneration(generation);
+            CapturingConnection conn;
+            EXPECT_TRUE(HandleLocatorUnregister(conn, request));
+            LocatorUnregisterResponse response;
+            EXPECT_TRUE(conn.DecodeResponse(response));
+            EXPECT_EQ(response.requestid(), request.requestid());
+            return response.result();
+        };
+        EXPECT_EQ(remove(0), LocatorUnregisterResponse::INVALID_ARGUMENT);
+        EXPECT_EQ(remove(first), LocatorUnregisterResponse::NOT_FOUND);
+        EXPECT_EQ(m_missing.Value(), missingBefore + 1);
+        EXPECT_EQ(m_notFound.Value(), notFoundBefore + 1);
+        ASSERT_TRUE(locator.Lookup("root"));
+        EXPECT_TRUE(locator.Lookup("child")); // No cascade on a stale request.
+
+        const uint64_t now = EpochNowMs();
+        ASSERT_TRUE(locator.Refresh("root", 1, now + 120'000));
+        EXPECT_EQ(locator.Lookup("root")->m_vReplicas[0].m_nRegistrationGeneration, second);
+        locator.Register("root", ContentReplica(3, now + 60'000, now, 100));
+        locator.Register("root", ContentReplica::MakeBlobReplica(now + 60'000, now, 100));
+        EXPECT_EQ(remove(second), LocatorUnregisterResponse::SUCCESS);
+        EXPECT_EQ(m_entries.Value(), 2);
+        EXPECT_EQ(m_replicas.Value(), 3);
+        EXPECT_EQ(remove(second), LocatorUnregisterResponse::NOT_FOUND); // Idempotent retry.
+        ASSERT_TRUE(locator.Lookup("root"));
+        EXPECT_EQ(locator.Lookup("root")->m_vReplicas.size(), 2u);
+        EXPECT_TRUE(locator.Lookup("child"));
+
+        // A matched last-replica removal still uses the existing index's deletion semantics.
+        const auto oldChild = locator.Lookup("child")->m_vReplicas.front().m_nRegistrationGeneration;
+        request.set_key("child");
+        request.set_nodeid(2);
+        EXPECT_EQ(remove(oldChild), LocatorUnregisterResponse::SUCCESS);
+        RegisterBlock("child", "root", "root", 2, 200);
+        EXPECT_EQ(remove(oldChild), LocatorUnregisterResponse::NOT_FOUND);
+        EXPECT_TRUE(locator.Lookup("child"));
+        EXPECT_EQ(m_notFound.Value(), notFoundBefore + 3);
+    }
+}
+
+TEST_F(LocatorRequestTest, ConflictingPerKeyRegistrationPreservesExistingEntry)
+{
+    UseRadixBackend();
+    RegisterBlock("key", "parent", "root", 1, 100);
+    auto& locator = kvclient::GetServerLocatorCache();
+    const auto original = locator.Lookup("key");
+    ASSERT_TRUE(original);
+    LocatorRegisterRequest request;
+    request.set_key("key");
+    request.set_requestid("conflicting-register");
+    request.set_parenthash("different-parent");
+    request.set_roothash("root");
+    *request.mutable_replica() = MakeReplica(2, 200);
+    CapturingConnection conn;
+    ASSERT_TRUE(HandleLocatorRegister(conn, request));
+    LocatorRegisterResponse response;
+    ASSERT_TRUE(conn.DecodeResponse(response));
+    EXPECT_EQ(response.result(), LocatorRegisterResponse::CONFLICT);
+    EXPECT_EQ(response.requestid(), request.requestid());
+    EXPECT_EQ(response.registrationgeneration(), 0u);
+    const auto current = locator.Lookup("key");
+    ASSERT_TRUE(current);
+    EXPECT_EQ(current->m_strParentKey, "parent");
+    ASSERT_EQ(current->m_vReplicas.size(), 1u);
+    EXPECT_EQ(current->m_vReplicas.front().m_nRegistrationGeneration,
+              original->m_vReplicas.front().m_nRegistrationGeneration);
+}
 
 TEST_F(LocatorRequestTest, ConditionalRemovalDoesNotDeleteRecreatedRegistration)
 {
