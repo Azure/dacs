@@ -131,6 +131,7 @@ if(DACS_BUILD_TESTS)
         ${DACS_SOURCE_ROOT}/src/subsystems/common/native_lib/diagnostics
         ${DACS_SOURCE_ROOT}/src/subsystems/storage/common
         ${DACS_SOURCE_ROOT}/src/subsystems/storage/common/proto/compiled
+        ${DACS_SOURCE_ROOT}/src/subsystems/storage/locator
         .
         ./operations
         ./utils
@@ -143,6 +144,7 @@ if(DACS_BUILD_TESTS)
     add_dependencies(CacheServerUnitTests
         StorageCommon
         CacheProto
+        DACSLocator
         diagnostics
         ${GMOCK_LIBRARY}
         ${GMOCK_MAIN_LIBRARY}
@@ -153,6 +155,7 @@ if(DACS_BUILD_TESTS)
     target_link_libraries(CacheServerUnitTests
         StorageCommon
         CacheProto
+        DACSLocator
         pthread
         ibverbs
         crypto

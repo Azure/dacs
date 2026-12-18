@@ -34,6 +34,7 @@ add_subdirectory(cache_client/connection)
 add_subdirectory(common/ibverbs_dlsym)
 add_subdirectory(common)
 add_subdirectory(cache_client/encryption_utils)
+add_subdirectory(locator)
 
 if(DACS_BUILD_CACHE_CLIENT)
     add_subdirectory(cache_client)
