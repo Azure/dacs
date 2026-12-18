@@ -32,3 +32,12 @@ set_target_properties(DACSLocator PROPERTIES
     EXPORT_NAME Locator)
 
 add_library(DACS::Locator ALIAS DACSLocator)
+
+if(DACS_INSTALL_SDK)
+    install(TARGETS DACSLocator
+        EXPORT DACSTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/dacs/locator
+        FILES_MATCHING PATTERN "*.h")
+endif()

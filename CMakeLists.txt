@@ -52,6 +52,7 @@ option(DACS_BUILD_TESTS "Build DACS storage tests" ON)
 option(DACS_BUILD_INTEGRATION_TESTS
     "Build tests that require live services or build tools" OFF)
 option(DACS_BUILD_TOOLS "Build DACS storage tools" ON)
+option(DACS_INSTALL_SDK "Install the DACS client SDK and runtime artifacts" OFF)
 option(DACS_BUILD_CACHE_CLIENT_STATIC_ARCHIVE
     "Merge the cache client and static protobuf into one archive" OFF)
 
