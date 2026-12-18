@@ -123,6 +123,7 @@ upgrade/uninstall validation.
 | `manager.resources.requests.cpu` | CPU request | `10m` |
 | `manager.resources.requests.memory` | Memory request | `64Mi` |
 | `manager.priorityClassName` | PriorityClass for the controller pod. Empty uses the chart-managed `<fullname>-priority` PriorityClass (value `100000`); set a name to use an existing PriorityClass instead. | `""` |
+| `manager.featureGates` | Comma-separated `Name=true\|false` feature gates. `UseZeroCopy` enables zero-copy transfers. `UseFlatRadixLocatorIndex` enables chain prefix lookups and uses each pod's StatefulSet ordinal as its locator node ID. Changing the radix gate restarts cache servers. Only snapshots with locator entries can restore chain links. | `""` |
 
 ### Example Cache Configuration
 
