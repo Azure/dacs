@@ -56,7 +56,7 @@ kubectl label nodes <node-name> dacs.azure.com/processing-unit=cpu
 kubectl get nodes --show-labels | grep dacs.azure.com/processing-unit
 ```
 
-You can customize the node selector during installation by setting `cache.nodeSelectorKey` and `cache.nodeSelectorValue`.
+These are the defaults for a Cache resource. To use a different node label, set `spec.nodeSelectorKey` and `spec.nodeSelectorValue` in the Cache resource.
 
 ### Published artifacts
 

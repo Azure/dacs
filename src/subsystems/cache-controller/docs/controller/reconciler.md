@@ -194,7 +194,7 @@ Cache pods are **grandchildren** of the Cache CR (Cache → StatefulSet → Pod)
 The mutating webhook fills in sensible defaults for omitted fields:
 
 - Ports: `9065` / `9096`
-- Node selector: `dacs.azure.com/processing-unit: gpu`
+- Node selector: `dacs.azure.com/processing-unit: cpu`
 - Scaling: defaults to static with 1 server if neither static nor dynamic is specified
 - Storage: defaults to hostPath at `/var/lib/ssd/cacheserver`
 - Eviction: access-time eviction enabled with 30-day threshold

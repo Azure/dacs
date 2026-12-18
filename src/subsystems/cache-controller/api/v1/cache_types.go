@@ -142,7 +142,7 @@ type CacheSpec struct {
 
 	// Node selector label value for cache server pods
 	// +optional
-	// +kubebuilder:default="gpu"
+	// +kubebuilder:default="cpu"
 	NodeSelectorValue *string `json:"nodeSelectorValue,omitempty"`
 
 	// Tolerations for CacheServer pods, independent of controller pod tolerations.

@@ -335,7 +335,7 @@ spec:
                 description: Node selector label key for cache server pods
                 type: string
               nodeSelectorValue:
-                default: gpu
+                default: cpu
                 description: Node selector label value for cache server pods
                 type: string
               port:
