@@ -1940,16 +1940,17 @@ bool ContentHandler::IsOpenedForWrite(const std::string& remotePath)
 //---------------------------------------------------------------------------------------------------------------------
 int ContentHandler::AllotNewFd(std::unique_ptr<FileDescriptor> fd)
 {
-    const uint8_t maxAttempts = 5;
-    uint8_t nAttempts = 0;
+    static constexpr int FIRST_ALLOCATION_WARNING_ATTEMPT = 10;
+    static constexpr int ALLOCATION_WARNING_INTERVAL = 10000;
 
     const std::string remotePath = fd->RemotePath;
 
     std::unique_lock<std::mutex> openHandlesLock(m_lockOpenHandles);
-    while(nAttempts < maxAttempts)
+    for (int attempts = 0; attempts < FD_VALUE_RANGE; ++attempts)
     {
-        // FD_VALUE_START is added to avoid collision with system alloted fds.
-        int newFd = rand() % FD_VALUE_RANGE + FD_VALUE_START;
+        const int newFd = m_nextFd;
+        m_nextFd = (newFd == FD_VALUE_START + FD_VALUE_RANGE - 1) ? FD_VALUE_START : newFd + 1;
+
         if (m_mapOpenHandles.find(newFd) == m_mapOpenHandles.end())
         {
             // If file stream is enabled, set the fd values appropriately
@@ -1965,10 +1966,24 @@ int ContentHandler::AllotNewFd(std::unique_ptr<FileDescriptor> fd)
             return newFd;
         }
 
-        nAttempts++;
+        const int attemptsCompleted = attempts + 1;
+        if (attemptsCompleted == FIRST_ALLOCATION_WARNING_ATTEMPT ||
+            (attemptsCompleted > FIRST_ALLOCATION_WARNING_ATTEMPT &&
+                attemptsCompleted % ALLOCATION_WARNING_INTERVAL == 0))
+        {
+            LOG_WARN(
+                "Synthetic fd allocation has checked {} occupied IDs. activeHandles={} capacity={} nextFd={}",
+                attemptsCompleted,
+                m_mapOpenHandles.size(),
+                FD_VALUE_RANGE,
+                m_nextFd);
+        }
     }
 
-    LOG_ERROR("Could not get new fd after {} attempts", nAttempts);
+    LOG_ERROR("Synthetic fd range exhausted after {} attempts. activeHandles={} capacity={}",
+        FD_VALUE_RANGE,
+        m_mapOpenHandles.size(),
+        FD_VALUE_RANGE);
     return -1;
 }
 //---------------------------------------------------------------------------------------------------------------------
