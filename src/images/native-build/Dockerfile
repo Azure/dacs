@@ -166,7 +166,7 @@ RUN TARGETARCH=${TARGETARCH:-amd64} && \
     rm "$KUBEBUILDER_DOWNLOAD"
 
 # Install the OpenTelemetry Collector used by storage metrics integration tests.
-ARG OTEL_COLLECTOR_VERSION=0.165.0
+ARG OTEL_COLLECTOR_VERSION=0.167.0
 RUN TARGETARCH=${TARGETARCH:-amd64} && \
         curl -fsSL \
             "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_COLLECTOR_VERSION}/otelcol_${OTEL_COLLECTOR_VERSION}_linux_${TARGETARCH}.tar.gz" \
