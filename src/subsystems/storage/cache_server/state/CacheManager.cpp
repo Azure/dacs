@@ -17,6 +17,8 @@
 #include "Utils.h"
 #include "ConfigUtils.h"
 #include "Logger.h"
+#include "RequestCompletionGuard.h"
+#include "ServerLifecycle.h"
 #include <chrono>
 #include <ctime>
 #include <dirent.h>
@@ -55,19 +57,7 @@ CacheManager::CacheManager()
 //---------------------------------------------------------------------------------------------------------------------
 CacheManager::~CacheManager()
 {
-    if (m_cleanupThread)
-    {
-        m_stopCleanupThread = true;
-        m_cvQueue.notify_all();
-        m_cleanupThread->join();
-    }
-
-    if (m_bEvictionEnabled)
-    {
-        m_bStopEvictionThread.store(true);
-        m_cvEviction.notify_all();
-        m_evictionThread->join();
-    }
+    StopBackgroundWorkers();
 }
 //---------------------------------------------------------------------------------------------------------------------
 CacheManager& CacheManager::GetInstance()
@@ -87,6 +77,37 @@ void CacheManager::StartCacheCleanupWorker(const uint32_t cacheTTLWindowSizeSeco
     m_cleanupThread = make_unique<thread>([this]() {
         this->CacheCleanupWorker();
     });
+}
+//---------------------------------------------------------------------------------------------------------------------
+void CacheManager::StopBackgroundWorkers()
+{
+    std::lock_guard lock(m_backgroundWorkersMutex);
+    if (m_backgroundWorkersStopped)
+    {
+        return;
+    }
+
+    if (m_cleanupThread)
+    {
+        {
+            std::lock_guard queueLock(m_mutexQueue);
+            m_stopCleanupThread = true;
+        }
+        m_cvQueue.notify_all();
+        m_cleanupThread->join();
+    }
+
+    if (m_bEvictionEnabled)
+    {
+        {
+            std::lock_guard evictionLock(m_mutexEviction);
+            m_bStopEvictionThread.store(true);
+        }
+        m_cvEviction.notify_all();
+        m_evictionThread->join();
+    }
+
+    m_backgroundWorkersStopped = true;
 }
 //---------------------------------------------------------------------------------------------------------------------
 CacheManager::CacheInfo CacheManager::GetAndInitCacheInfo(const std::string& fileName)
@@ -315,9 +336,21 @@ bool CacheManager::DeleteCacheEntryByLastAccessTime(const std::string& strLastAc
         LOG_WARN("Invalid lastAccessTime: {}", strLastAccessTime);
         return false;
     }
-    std::lock_guard lockGuard(m_mutexEviction);
-    std::thread delByLastAccessThread(&CacheManager::EvictByAccessTime, this, lastAccessTime);
-    delByLastAccessThread.detach();
+    ServerLifecycle& lifecycle = ServerLifecycle::GetInstance();
+    lifecycle.StartWorkForAcceptedRequest();
+    try
+    {
+        std::thread([this, lastAccessTime, &lifecycle]() {
+            RequestCompletionGuard requestCompletionGuard(lifecycle);
+            EvictByAccessTime(lastAccessTime);
+        }).detach();
+    }
+    catch (const std::system_error& error)
+    {
+        lifecycle.FinishRequest();
+        LOG_ERROR("Failed to start delete-by-last-access worker: {}", error.what());
+        return false;
+    }
     return true;
 }
 //---------------------------------------------------------------------------------------------------------------------

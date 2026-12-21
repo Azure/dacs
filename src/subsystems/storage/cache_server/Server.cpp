@@ -45,27 +45,127 @@
 #include <utility>
 #include "Metrics.h"
 #include "NetworkCounters.h"
+#include "RequestCompletionGuard.h"
 #include "ServerArgs.h"
+#include "ServerLifecycle.h"
+#include <memory>
+#include <poll.h>
+#include <pthread.h>
 //---------------------------------------------------------------------------------------------------------------------
 using namespace std;
 using namespace cache;
 //---------------------------------------------------------------------------------------------------------------------
 void CacheServerMetricsBackgroundThread();
 //---------------------------------------------------------------------------------------------------------------------
+namespace
+{
+constexpr std::chrono::seconds DefaultShutdownTimeout = std::chrono::seconds(10);
+constexpr std::chrono::seconds MaxShutdownTimeout = std::chrono::seconds(300);
+constexpr int ServerPollTimeoutMilliseconds = 100;
+
+bool IsGracefulShutdownEnabled()
+{
+    const char* value = std::getenv("CACHESERVER_GRACEFUL_SHUTDOWN_ENABLED");
+    if (value == nullptr)
+    {
+        return false;
+    }
+    if (strcmp(value, "true") == 0)
+    {
+        return true;
+    }
+    if (strcmp(value, "false") != 0)
+    {
+        LOG_WARN("Invalid CACHESERVER_GRACEFUL_SHUTDOWN_ENABLED: {}, expected true or false, using false", value);
+    }
+    return false;
+}
+
+std::chrono::seconds GetShutdownTimeout()
+{
+    char* shutdownTimeout = std::getenv("CACHESERVER_SHUTDOWN_TIMEOUT_SECONDS");
+    if (shutdownTimeout == nullptr || strlen(shutdownTimeout) == 0)
+    {
+        return DefaultShutdownTimeout;
+    }
+
+    char* end = nullptr;
+    errno = 0;
+    long value = std::strtol(shutdownTimeout, &end, 10);
+    if (errno != 0 || end == shutdownTimeout || *end != '\0' || value <= 0 || value > MaxShutdownTimeout.count())
+    {
+        LOG_WARN("Invalid CACHESERVER_SHUTDOWN_TIMEOUT_SECONDS: {}, must be between 1 and {}, using default {}",
+            shutdownTimeout,
+            MaxShutdownTimeout.count(),
+            DefaultShutdownTimeout.count());
+        return DefaultShutdownTimeout;
+    }
+
+    return std::chrono::seconds(value);
+}
+
+bool BlockTerminationSignals(sigset_t& terminationSignals)
+{
+    sigemptyset(&terminationSignals);
+    sigaddset(&terminationSignals, SIGINT);
+    sigaddset(&terminationSignals, SIGTERM);
+    int result = pthread_sigmask(SIG_BLOCK, &terminationSignals, nullptr);
+    if (result != 0)
+    {
+        LOG_CRITICAL("Failed to block termination signals, error: {}:{}", result, strerror(result));
+        return false;
+    }
+    return true;
+}
+
+void WaitForTerminationSignal(sigset_t terminationSignals, std::chrono::seconds shutdownTimeout)
+{
+    int signalNumber = 0;
+    int result = sigwait(&terminationSignals, &signalNumber);
+    if (result != 0)
+    {
+        LOG_CRITICAL("Failed waiting for termination signal, error: {}:{}", result, strerror(result));
+        std::_Exit(EXIT_FAILURE);
+    }
+
+    ServerLifecycle& lifecycle = ServerLifecycle::GetInstance();
+    if (!lifecycle.RequestShutdown(shutdownTimeout))
+    {
+        return;
+    }
+
+    // One deadline bounds draining, worker teardown, and the final snapshot; saving gets no fresh budget.
+    LOG_INFO("Received signal {}, starting graceful shutdown with a {} second total timeout",
+        signalNumber,
+        shutdownTimeout.count());
+
+    if (!lifecycle.WaitForShutdownCompletionUntil(lifecycle.GetShutdownDeadline()))
+    {
+        LOG_CRITICAL("Graceful shutdown exceeded the {} second timeout", shutdownTimeout.count());
+        std::_Exit(EXIT_FAILURE);
+    }
+}
+}
+//---------------------------------------------------------------------------------------------------------------------
 void HandleSocket(int epollFd)
 {
+    ServerLifecycle& lifecycle = ServerLifecycle::GetInstance();
     struct epoll_event epollEvents[1];
-    while (true)
+    while (!lifecycle.IsShutdownRequested())
     {
-        int nEvents = epoll_wait(epollFd, epollEvents, 1, -1);
-        if (nEvents <= 0) {
+        int nEvents = epoll_wait(epollFd, epollEvents, 1, ServerPollTimeoutMilliseconds);
+        if (nEvents == 0 || (nEvents < 0 && errno == EINTR))
+        {
+            continue;
+        }
+        if (nEvents < 0) {
             LOG_CRITICAL("epoll_wait failed, errno: {}:{}", errno, strerror(errno));
-            exit(-1);
+            std::_Exit(EXIT_FAILURE);
         }
 
         if (nEvents > 1) {
             LOG_CRITICAL("received more than maxuimum(1) events");
-            exit(-1);
+            std::_Exit(EXIT_FAILURE);
         }
 
         // Check for errors and then start worker
@@ -83,7 +183,7 @@ void HandleSocket(int epollFd)
             // remove fd from epoll list and then start using the fd
             if (epoll_ctl(epollFd, EPOLL_CTL_DEL , clientFd, nullptr) == -1) {
                 LOG_CRITICAL("Failed to remove  fd from epoll list, errno: {}:{}", errno, strerror(errno));
-                exit(-1);
+                std::_Exit(EXIT_FAILURE);
             }    
         }
         else
@@ -93,7 +193,14 @@ void HandleSocket(int epollFd)
             close (epollEvents[0].data.fd);
             continue;
         }
-        
+
+        if (!lifecycle.TryStartRequest())
+        {
+            close(clientFd);
+            continue;
+        }
+        RequestCompletionGuard requestCompletionGuard(lifecycle);
+
         Metrics::IncrementActiveConnections();
         auto start_time = std::chrono::steady_clock::now();
 
@@ -105,7 +212,7 @@ void HandleSocket(int epollFd)
         std::size_t nFileSize = 0;
         bool bReuse = HandleRequest(socketConnection, eRequestType, eResponseCode, nFileSize);
         LOG_DEBUG("Request type: {}, response code: {}", static_cast<int>(eRequestType), std::to_underlying(eResponseCode));
-        if (bReuse)
+        if (bReuse && !lifecycle.IsShutdownRequested())
         {
             // To re-use the client connection, put it back into the epoll list
             struct epoll_event ev;
@@ -142,6 +249,7 @@ void HandleSocket(int epollFd)
 //---------------------------------------------------------------------------------------------------------------------
 void StartServer(int port)
 {
+    ServerLifecycle& lifecycle = ServerLifecycle::GetInstance();
     int threadPoolSize = GetConfigEnvVar(
         "CACHESERVER_THREADPOOL_SIZE", DEFAULT_THREAD_POOL_SIZE, MIN_THREAD_POOL_SIZE, MAX_THREAD_POOL_SIZE);
     int socketSndbufSize = GetConfigEnvVar(
@@ -167,11 +275,11 @@ void StartServer(int port)
         }
     }
 
-    int server_socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+    int server_socket_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (server_socket_fd < 0)
     {
         LOG_CRITICAL("Failed to create server socket, errno: {}:{}", errno, strerror(errno));
-        exit(-1);
+        std::_Exit(EXIT_FAILURE);
     }
 
     int enable = 1;
@@ -179,7 +287,7 @@ void StartServer(int port)
     {
         LOG_CRITICAL("Failed to set SO_REUSEADDR, errno: {}:{}", errno, strerror(errno));
         close(server_socket_fd);
-        exit(-1);
+        std::_Exit(EXIT_FAILURE);
     }
 
     struct sockaddr_in server_adderss;
@@ -190,14 +298,14 @@ void StartServer(int port)
     {
         LOG_CRITICAL("Failed to bind to given port: {}, errno: {}:{}", port, errno, strerror(errno));
         close(server_socket_fd);
-        exit(-1);
+        std::_Exit(EXIT_FAILURE);
     }
     
     if (listen(server_socket_fd, tcpBacklogSize) != 0)
     {
         LOG_CRITICAL("Failed to listen on server port: {}, errno: {}:{}", port, errno, strerror(errno));
         close(server_socket_fd);
-        exit(-1);
+        std::_Exit(EXIT_FAILURE);
     }
 
     // configure common epoll for workers
@@ -206,34 +314,58 @@ void StartServer(int port)
     {
         LOG_CRITICAL("Failed to create epoll for workers, errno: {}:{}", errno, strerror(errno));
         close(server_socket_fd);
-        exit(-1);
+        std::_Exit(EXIT_FAILURE);
     }
 
     // start worker threads
-    std::vector<std::thread *> threads;
+    std::vector<std::unique_ptr<std::thread>> threads;
     for (int i = 0; i < threadPoolSize; ++i)
     {
-        auto thread = new std::thread([epollWorkerFd]() {
+        threads.push_back(std::make_unique<std::thread>([epollWorkerFd]() {
             HandleSocket(epollWorkerFd);
-        });
-        threads.push_back(thread);
+        }));
     }
 
     LOG_INFO("Started server on port: {}, threadpool: {}, tcp backlog: {}", port, threadPoolSize, tcpBacklogSize);
     Metrics::SetListenBacklogMax(static_cast<std::size_t>(tcpBacklogSize));
-    std::thread(CacheServerMetricsBackgroundThread).detach();
 
-    // main loop accepting connections 
-    while (true)
+    // main loop accepting connections
+    while (!lifecycle.IsShutdownRequested())
     {
-        int clientFd = -1;            
-        socklen_t client_len = 0;
-        clientFd = accept(server_socket_fd, nullptr, &client_len);
-        if (clientFd < 0) 
+        pollfd serverPollFd{server_socket_fd, POLLIN, 0};
+        int pollResult = poll(&serverPollFd, 1, ServerPollTimeoutMilliseconds);
+        if (pollResult == 0 || (pollResult < 0 && errno == EINTR))
         {
+            continue;
+        }
+        if (pollResult < 0)
+        {
+            LOG_CRITICAL("poll failed on server port, errno: {}:{}", errno, strerror(errno));
+            close(epollWorkerFd);
+            close(server_socket_fd);
+            std::_Exit(EXIT_FAILURE);
+        }
+        if ((serverPollFd.revents & POLLIN) == 0)
+        {
+            continue;
+        }
+
+        int clientFd = accept(server_socket_fd, nullptr, nullptr);
+        if (clientFd < 0)
+        {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            {
+                continue;
+            }
+
             LOG_WARN("accept failed on server port, errno: {}:{}", errno, strerror(errno));
             Metrics::IncrementAcceptError(errno);
             continue;
+        }
+        if (lifecycle.IsShutdownRequested())
+        {
+            close(clientFd);
+            break;
         }
         int enable = 1;
         if (setsockopt(clientFd, SOL_TCP, TCP_NODELAY, &enable, sizeof(enable)) != 0)
@@ -277,13 +409,29 @@ void StartServer(int port)
         if (epoll_ctl(epollWorkerFd, EPOLL_CTL_ADD, clientFd, &ev) == -1) {
             LOG_CRITICAL("Failed to insert client fd to epoll list, errno: {}:{}", errno, strerror(errno));
             close(clientFd);
-            exit(-1);
+            std::_Exit(EXIT_FAILURE);
         }    
     }
+
+    close(server_socket_fd);
+    bool requestsDrained = lifecycle.WaitForRequestsUntil(lifecycle.GetShutdownDeadline());
+    if (!requestsDrained)
+    {
+        LOG_CRITICAL("Timed out waiting for pending requests to finish");
+        std::_Exit(EXIT_FAILURE);
+    }
+
+    for (const auto& thread : threads)
+    {
+        thread->join();
+    }
+    close(epollWorkerFd);
+    LOG_INFO("All pending requests completed");
 }
 //---------------------------------------------------------------------------------------------------------------------
 void SnapshotBackgroundThread(std::shared_ptr<snapshot::Snapshot> startingSnaphot)
 {
+    ServerLifecycle& lifecycle = ServerLifecycle::GetInstance();
     LOG_INFO("Starting snapshot background thread");
     if (startingSnaphot != nullptr && !SnapshotManager::GetInstance().WaitForSnapshotConsistencyScan())
     {
@@ -295,20 +443,23 @@ void SnapshotBackgroundThread(std::shared_ptr<snapshot::Snapshot> startingSnapho
     startingSnaphot = nullptr; // deallocate the starting snapshot
     LOG_INFO("Starting periodic snapshots in background thread. Interval: {} seconds", 
         SnapshotManager::GetInstance().GetSnapshotIntervalInSeconds());
-    while (true)
+    while (!lifecycle.WaitForShutdownFor(
+        std::chrono::seconds(SnapshotManager::GetInstance().GetSnapshotIntervalInSeconds())))
     {
-        std::this_thread::sleep_for(std::chrono::seconds(SnapshotManager::GetInstance().GetSnapshotIntervalInSeconds()));
-
         std::shared_ptr<snapshot::Snapshot> snapshot = CacheManager::GetInstance().TakeSnapshot();
         STORAGE_ASSERT(snapshot != nullptr, "Failed to take snapshot");
 
         LOG_INFO("Saving periodic snapshot with version: {}", snapshot->version());
-        SnapshotManager::GetInstance().SaveSnapshot(*snapshot);
+        if (!SnapshotManager::GetInstance().SaveSnapshot(*snapshot))
+        {
+            LOG_ERROR("Periodic snapshot failed; the next attempt will use the regular snapshot interval");
+        }
     }
 }
 //---------------------------------------------------------------------------------------------------------------------
 void CacheServerMetricsBackgroundThread()
 {
+    ServerLifecycle& lifecycle = ServerLifecycle::GetInstance();
     LOG_INFO("Starting cache server metrics background thread");
 
     auto incrementIfMonotonic = [](uint64_t current, uint64_t previous, const char* counterName, auto increment) {
@@ -329,10 +480,8 @@ void CacheServerMetricsBackgroundThread()
     bool hasTcpOpensBaseline = ReadTcpOpenCounters(previousCounters.passiveOpens, previousCounters.activeOpens);
     (void)ReadOpenFdCount(previousCounters.openFdCount);
 
-    while (true)
+    while (!lifecycle.WaitForShutdownFor(std::chrono::seconds(60)))
     {
-        std::this_thread::sleep_for(std::chrono::seconds(60));
-
         NetworkCounters currentCounters;
         const bool procNetstatRead = ReadNetstatCounters(currentCounters);
         if (procNetstatRead)
@@ -417,12 +566,26 @@ int main(int argc, char *argv[])
     }
 
     int port = serverArgs.port;
+    const bool gracefulShutdownEnabled = IsGracefulShutdownEnabled();
+    LOG_INFO("Graceful shutdown enabled: {}", gracefulShutdownEnabled);
+    std::thread signalThread;
+    if (gracefulShutdownEnabled)
+    {
+        sigset_t terminationSignals;
+        if (!BlockTerminationSignals(terminationSignals))
+        {
+            return -1;
+        }
+        signalThread = std::thread(WaitForTerminationSignal, terminationSignals, GetShutdownTimeout());
+    }
+
     SetCacheRootPath(serverArgs.cacheRootPath);
     CacheManager::GetInstance().SetCacheSizeLimit(serverArgs.cacheSizeLimitBytes);
     CacheManager::GetInstance().StartCacheCleanupWorker(serverArgs.cacheTTLWindowSeconds);
 
     InitializeUtils();
 
+    std::unique_ptr<std::thread> snapshotThread;
     if (SnapshotManager::GetInstance().IsSnapshotEnabled())
     {
         auto snapshot = SnapshotManager::GetInstance().LoadSnapshotOnStartup();
@@ -446,7 +609,7 @@ int main(int argc, char *argv[])
         }
 
         // Start the snapshot background thread
-        std::thread(SnapshotBackgroundThread, snapshot).detach();
+        snapshotThread = std::make_unique<std::thread>(SnapshotBackgroundThread, snapshot);
     }
     else
     {
@@ -463,6 +626,39 @@ int main(int argc, char *argv[])
     // ignore signal when write to socket fails, this is handled by -1 return value of the write call
     signal(SIGPIPE, SIG_IGN);
     Metrics::Init();
+    std::thread cacheServerMetricsThread(CacheServerMetricsBackgroundThread);
     StartServer(port);
+
+    if (IBManager::GetInstance().IBEnabled())
+    {
+        LOG_WARN("Graceful InfiniBand shutdown is not supported; exiting without saving a final snapshot");
+        std::_Exit(EXIT_FAILURE);
+    }
+
+    if (snapshotThread)
+    {
+        snapshotThread->join();
+    }
+    cacheServerMetricsThread.join();
+    CacheManager::GetInstance().StopBackgroundWorkers();
+
+    if (SnapshotManager::GetInstance().IsSnapshotEnabled())
+    {
+        std::shared_ptr<snapshot::Snapshot> snapshot = CacheManager::GetInstance().TakeSnapshot();
+        STORAGE_ASSERT(snapshot != nullptr, "Failed to take final snapshot");
+        LOG_INFO("Saving final snapshot with version: {}", snapshot->version());
+        if (!SnapshotManager::GetInstance().SaveSnapshot(*snapshot))
+        {
+            ServerLifecycle::GetInstance().CompleteShutdown();
+            signalThread.join();
+            LOG_CRITICAL("Cache Server shutdown failed because the final snapshot could not be saved");
+            return EXIT_FAILURE;
+        }
+    }
+
+    ServerLifecycle::GetInstance().CompleteShutdown();
+    signalThread.join();
+    LOG_INFO("Cache Server graceful shutdown complete");
+    return 0;
 }
 //---------------------------------------------------------------------------------------------------------------------

@@ -60,7 +60,7 @@ spec:
           export CACHESERVER_CACHE_PATH=/host/mnt/ssd0//cache
           export CACHESERVER_CACHE_SIZE_BYTES=2147483648000
           mkdir -p $CACHESERVER_CACHE_PATH
-          /root/CacheServer --port $CACHESERVER_PORT --cacheRoot $CACHESERVER_CACHE_PATH --sizeLimitBytes $CACHESERVER_CACHE_SIZE_BYTES
+          exec /root/CacheServer --port $CACHESERVER_PORT --cacheRoot $CACHESERVER_CACHE_PATH --sizeLimitBytes $CACHESERVER_CACHE_SIZE_BYTES
         command:
         - /bin/sh
         - -cx
@@ -118,7 +118,7 @@ spec:
       restartPolicy: Always
       schedulerName: default-scheduler
       securityContext: {}
-      terminationGracePeriodSeconds: 10
+      terminationGracePeriodSeconds: 20
       volumes:
       - emptyDir:
           sizeLimit: 2000Gi

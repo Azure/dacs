@@ -44,7 +44,7 @@ class SnapshotManager
 
         std::shared_ptr<snapshot::Snapshot> LoadSnapshotOnStartup();
 
-        void SaveSnapshot(const snapshot::Snapshot& snapshot);
+        bool SaveSnapshot(const snapshot::Snapshot& snapshot);
 
     private:
         SnapshotManager();

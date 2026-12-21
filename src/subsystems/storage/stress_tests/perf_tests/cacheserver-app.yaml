@@ -36,7 +36,7 @@ spec:
       labels:
         app: cacheserver
     spec:
-      terminationGracePeriodSeconds: 10
+      terminationGracePeriodSeconds: 20
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -73,7 +73,7 @@ spec:
           name: cacheserver
         - containerPort: 9096
           name: metrics
-        command: ['/bin/sh', '-c', 'CACHESERVER_HOSTNAME=$HOSTNAME /root/CacheServer --port 9065 --cacheRoot /host/mnt/ssd0/cache --sizeLimitBytes 4396972769280']
+        command: ['/bin/sh', '-c', 'export CACHESERVER_HOSTNAME=$HOSTNAME; exec /root/CacheServer --port 9065 --cacheRoot /host/mnt/ssd0/cache --sizeLimitBytes 4396972769280']
         volumeMounts:
         - mountPath: /host/mnt/ssd0
           name: cacheserver-storage-ultradisk-pvc

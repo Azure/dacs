@@ -201,7 +201,7 @@ shared_ptr<Snapshot> SnapshotManager::LoadSnapshotOnStartup()
     return pSnapshot;
 }
 //---------------------------------------------------------------------------------------------------------------------
-void SnapshotManager::SaveSnapshot(const Snapshot& snapshot)
+bool SnapshotManager::SaveSnapshot(const Snapshot& snapshot)
 {
     STORAGE_ASSERT(m_snapshotEnabled, "Snapshot save called when snapshot is not enabled");
     STORAGE_ASSERT(snapshot.version() == SNAPSHOT_VERSION,
@@ -215,7 +215,7 @@ void SnapshotManager::SaveSnapshot(const Snapshot& snapshot)
     if (!SaveSnapshotToFile(TempSnapshotFilePath, snapshot))
     {
         LOG_ERROR("Snapshot save failed, skipping rename to current");
-        return;
+        return false;
     }
 
     const std::string CurrentSnapshotFilePath = GetSnapshotFolderPath() + "/" + CurrentSnapshotFileName;
@@ -225,10 +225,43 @@ void SnapshotManager::SaveSnapshot(const Snapshot& snapshot)
         LOG_ERROR("Failed to rename snapshot {} to {}. errno: {}:{}",
                   TempSnapshotFilePath, CurrentSnapshotFilePath, errno, strerror(errno));
         remove(TempSnapshotFilePath.c_str());
-        return;
+        return false;
+    }
+
+    const std::string SnapshotFolderPath = GetSnapshotFolderPath();
+    int directoryFd = open(SnapshotFolderPath.c_str(), O_RDONLY | O_DIRECTORY);
+    if (directoryFd < 0)
+    {
+        LOG_ERROR("Failed to open snapshot folder for fsync: {}. errno: {}:{}",
+            SnapshotFolderPath,
+            errno,
+            strerror(errno));
+        return false;
+    }
+    bool directorySyncSucceeded = true;
+    if (fsync(directoryFd) != 0)
+    {
+        LOG_ERROR("Failed to fsync snapshot folder: {}. errno: {}:{}",
+            SnapshotFolderPath,
+            errno,
+            strerror(errno));
+        directorySyncSucceeded = false;
+    }
+    if (close(directoryFd) != 0)
+    {
+        LOG_ERROR("Failed to close snapshot folder: {}. errno: {}:{}",
+            SnapshotFolderPath,
+            errno,
+            strerror(errno));
+        directorySyncSucceeded = false;
+    }
+    if (!directorySyncSucceeded)
+    {
+        return false;
     }
 
     LOG_INFO("Saved snapshot");
     TIMER_STOP_AND_LOG(saveSnapshot);
+    return true;
 }
 //---------------------------------------------------------------------------------------------------------------------

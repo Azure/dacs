@@ -35,6 +35,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"time"
@@ -47,10 +48,44 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Azure/dacs/test/pkg/verification"
 )
+
+func setNodeLossServerEnv(ctx context.Context, values map[string]*corev1.EnvVar) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		deployment := &appsv1.Deployment{}
+		key := types.NamespacedName{Name: "dacs-manager", Namespace: ControllerNamespace}
+		if err := k8sClient.Get(ctx, key, deployment); err != nil {
+			return err
+		}
+		for i := range deployment.Spec.Template.Spec.Containers {
+			container := &deployment.Spec.Template.Spec.Containers[i]
+			if container.Name != "manager" {
+				continue
+			}
+			env := make([]corev1.EnvVar, 0, len(container.Env)+len(values))
+			for _, entry := range container.Env {
+				if _, replaced := values[entry.Name]; !replaced {
+					env = append(env, entry)
+				}
+			}
+			for _, name := range []string{
+				"CACHE_CONTROLLER_CACHESERVERSNAPSHOTINTERVALSECONDS",
+				"CACHE_CONTROLLER_CACHESERVERGRACEFULSHUTDOWNENABLED",
+			} {
+				if value := values[name]; value != nil {
+					env = append(env, *value)
+				}
+			}
+			container.Env = env
+			return k8sClient.Update(ctx, deployment)
+		}
+		return fmt.Errorf("cache-controller deployment has no manager container")
+	})
+}
 
 var _ = Describe("Cache scheduler short-term node loss", Ordered,
 	Label("e2e", "controller", "short-term-node-loss"), func() {
@@ -78,56 +113,72 @@ var _ = Describe("Cache scheduler short-term node loss", Ordered,
 		})
 
 		BeforeAll(func(ctx SpecContext) {
-			By("clearing any leftover snapshot interval override from a previous run")
-			// Unset the CACHESERVERSNAPSHOTINTERVALSECONDS env var unconditionally so the cluster starts from a
-			// clean state.
-			cmd := exec.CommandContext(ctx, "kubectl", "set", "env",
-				"-n", ControllerNamespace, "deployment/dacs-manager",
-				"CACHE_CONTROLLER_CACHESERVERSNAPSHOTINTERVALSECONDS-")
-			output, err := cmd.CombinedOutput()
-			Expect(err).NotTo(HaveOccurred(), "kubectl set env (unset) failed: %s", string(output))
-
-			By("waiting for the controller and cacheserver StatefulSet to settle on the default interval")
-			cmd = exec.CommandContext(ctx, "kubectl", "rollout", "status",
-				"-n", ControllerNamespace, "deployment/dacs-manager", "--timeout=3m")
-			output, err = cmd.CombinedOutput()
-			Expect(err).NotTo(HaveOccurred(), "controller rollout (reset) did not finish: %s", string(output))
-			cmd = exec.CommandContext(ctx, "kubectl", "rollout", "status",
-				"-n", namespace, "statefulset/"+CacheStatefulSetName, "--timeout=5m")
-			output, err = cmd.CombinedOutput()
-			Expect(err).NotTo(HaveOccurred(), "cacheserver rollout (reset) did not finish: %s", string(output))
-
-			By("recording the cacheserver StatefulSet generation before setting snapshot interval")
+			By("enabling graceful shutdown with a two-hour periodic snapshot interval")
+			deployment := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name: "dacs-manager", Namespace: ControllerNamespace,
+			}, deployment)).To(Succeed())
+			originalEnv := map[string]*corev1.EnvVar{
+				"CACHE_CONTROLLER_CACHESERVERSNAPSHOTINTERVALSECONDS": nil,
+				"CACHE_CONTROLLER_CACHESERVERGRACEFULSHUTDOWNENABLED": nil,
+			}
+			for _, container := range deployment.Spec.Template.Spec.Containers {
+				if container.Name == "manager" {
+					for _, entry := range container.Env {
+						if _, overridden := originalEnv[entry.Name]; overridden {
+							originalEnv[entry.Name] = entry.DeepCopy()
+						}
+					}
+				}
+			}
 			sts := &appsv1.StatefulSet{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CacheStatefulSetName, Namespace: namespace}, sts)).To(Succeed())
-			preRollGeneration := sts.Generation
-
-			By("setting the cache server snapshot interval to 30s via the controller config")
-			// Override the controller's CacheServerSnapshotIntervalSeconds env var so the cache server
-			// flushes its snapshot to disk quickly enough for the upload below to survive the drain.
-			// The controller restarts to pick up the new env, then re-renders the
-			// cacheserver StatefulSet with the new CACHESERVER_SNAPSHOT_INTERVAL
-			cmd = exec.CommandContext(ctx, "kubectl", "set", "env",
-				"-n", ControllerNamespace, "deployment/dacs-manager",
-				"CACHE_CONTROLLER_CACHESERVERSNAPSHOTINTERVALSECONDS=30")
-			output, err = cmd.CombinedOutput()
-			Expect(err).NotTo(HaveOccurred(), "kubectl set env failed: %s", string(output))
-
-			By("waiting for the controller to restart with the new env")
-			cmd = exec.CommandContext(ctx, "kubectl", "rollout", "status",
-				"-n", ControllerNamespace, "deployment/dacs-manager", "--timeout=3m")
-			output, err = cmd.CombinedOutput()
-			Expect(err).NotTo(HaveOccurred(), "controller rollout did not finish: %s", string(output))
-
-			By("waiting for the controller to update the cacheserver StatefulSet")
-			Eventually(func(g Gomega) {
-				latest := &appsv1.StatefulSet{}
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CacheStatefulSetName, Namespace: namespace}, latest)).To(Succeed())
-				g.Expect(latest.Generation).To(BeNumerically(">", preRollGeneration), "controller has not updated the StatefulSet yet")
-				g.Expect(latest.Status.ObservedGeneration).To(Equal(latest.Generation), "StatefulSet controller has not observed the latest spec")
-				g.Expect(latest.Status.CurrentRevision).To(Equal(latest.Status.UpdateRevision), "rolling update still in progress")
-				g.Expect(latest.Status.ReadyReplicas).To(Equal(int32(ExpectedReplicas)), "not all replicas ready")
-			}).WithContext(ctx).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+			stsKey := types.NamespacedName{Name: CacheStatefulSetName, Namespace: namespace}
+			Expect(k8sClient.Get(ctx, stsKey, sts)).To(Succeed())
+			serverEnv := func(sts *appsv1.StatefulSet, name string) string {
+				for _, container := range sts.Spec.Template.Spec.Containers {
+					for _, entry := range container.Env {
+						if entry.Name == name {
+							return entry.Value
+						}
+					}
+				}
+				return ""
+			}
+			originalServerInterval := serverEnv(sts, "CACHESERVER_SNAPSHOT_INTERVAL")
+			originalServerShutdown := serverEnv(sts, "CACHESERVER_GRACEFUL_SHUTDOWN_ENABLED")
+			if originalServerShutdown == "" {
+				originalServerShutdown = "false"
+			}
+			waitForRollouts := func(ctx SpecContext, expectedInterval, expectedShutdown string) {
+				cmd := exec.CommandContext(ctx, "kubectl", "rollout", "status",
+					"-n", ControllerNamespace, "deployment/dacs-manager", "--timeout=5m")
+				output, err := cmd.CombinedOutput()
+				Expect(err).NotTo(HaveOccurred(), "controller rollout failed: %s", string(output))
+				Eventually(func(g Gomega) {
+					current := &appsv1.StatefulSet{}
+					g.Expect(k8sClient.Get(ctx, stsKey, current)).To(Succeed())
+					g.Expect(serverEnv(current, "CACHESERVER_SNAPSHOT_INTERVAL")).To(Equal(expectedInterval))
+					g.Expect(serverEnv(current, "CACHESERVER_GRACEFUL_SHUTDOWN_ENABLED")).To(Equal(expectedShutdown))
+				}).WithContext(ctx).WithTimeout(5 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+				cmd = exec.CommandContext(ctx, "kubectl", "rollout", "status",
+					"-n", namespace, "statefulset/"+CacheStatefulSetName, "--timeout=5m")
+				output, err = cmd.CombinedOutput()
+				Expect(err).NotTo(HaveOccurred(), "cacheserver rollout failed: %s", string(output))
+			}
+			DeferCleanup(func(ctx SpecContext) {
+				By("restoring the previous snapshot interval and graceful shutdown setting")
+				Expect(setNodeLossServerEnv(ctx, originalEnv)).To(Succeed())
+				waitForRollouts(ctx, originalServerInterval, originalServerShutdown)
+			})
+			Expect(setNodeLossServerEnv(ctx, map[string]*corev1.EnvVar{
+				"CACHE_CONTROLLER_CACHESERVERSNAPSHOTINTERVALSECONDS": {
+					Name: "CACHE_CONTROLLER_CACHESERVERSNAPSHOTINTERVALSECONDS", Value: "7200",
+				},
+				"CACHE_CONTROLLER_CACHESERVERGRACEFULSHUTDOWNENABLED": {
+					Name: "CACHE_CONTROLLER_CACHESERVERGRACEFULSHUTDOWNENABLED", Value: "true",
+				},
+			})).To(Succeed())
+			waitForRollouts(ctx, "7200", "true")
 
 			By("identifying the cache-controller pod's node so we don't cordon it")
 			var controllerPods corev1.PodList
@@ -165,9 +216,8 @@ var _ = Describe("Cache scheduler short-term node loss", Ordered,
 			GinkgoWriter.Printf("Selected pod %s on node %s for short-term loss test\n", targetPod, targetNode)
 		})
 
-		// Always uncordon the node and reset the snapshot interval override,
-		// even if the test failed mid-way, so the cluster is left in a clean
-		// re-runnable state.
+		// Always uncordon the node, even if the test failed mid-way, so the
+		// cluster is left in a clean re-runnable state.
 		AfterAll(func(ctx SpecContext) {
 			if nodeDrained {
 				By(fmt.Sprintf("uncordoning %s during cleanup", targetNode))
@@ -177,15 +227,6 @@ var _ = Describe("Cache scheduler short-term node loss", Ordered,
 						targetNode, err, string(output))
 				}
 				nodeDrained = false
-			}
-
-			By("unsetting the snapshot interval override on the controller deployment")
-			cmd := exec.CommandContext(ctx, "kubectl", "set", "env",
-				"-n", ControllerNamespace, "deployment/dacs-manager",
-				"CACHE_CONTROLLER_CACHESERVERSNAPSHOTINTERVALSECONDS-")
-			if output, err := cmd.CombinedOutput(); err != nil {
-				GinkgoWriter.Printf("Warning: env unset cleanup failed: %v\nOutput: %s\n",
-					err, string(output))
 			}
 		})
 
@@ -198,13 +239,6 @@ var _ = Describe("Cache scheduler short-term node loss", Ordered,
 			By("downloading the data to confirm the cache is serving correctly")
 			Expect(verification.DownloadAndVerify(ctx, k8sClient, namespace, uploadedPrefix, GinkgoLogr)).To(Succeed(),
 				"baseline download failed")
-
-			By("waiting for the cacheserver to take a snapshot of the uploaded data")
-			// Wait slightly longer than the snapshot interval (30s) so the chunks
-			// we just uploaded are persisted to the snapshot. Without this, the
-			// cacheserver would wipe them on restart since they wouldn't be
-			// referenced by any snapshot yet.
-			time.Sleep(35 * time.Second)
 		})
 
 		It("holds the pod Pending and reports PodsWaitingForNodeRecovery while the node is cordoned", func(ctx SpecContext) {
@@ -212,6 +246,28 @@ var _ = Describe("Cache scheduler short-term node loss", Ordered,
 			oldPod := &corev1.Pod{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: targetPod, Namespace: namespace}, oldPod)).To(Succeed())
 			oldPodUID = oldPod.UID
+			hasLongInterval := false
+			hasGracefulShutdown := false
+			for _, container := range oldPod.Spec.Containers {
+				for _, entry := range container.Env {
+					if entry.Name == "CACHESERVER_SNAPSHOT_INTERVAL" {
+						Expect(entry.Value).To(Equal("7200"))
+						hasLongInterval = true
+					}
+					if entry.Name == "CACHESERVER_GRACEFUL_SHUTDOWN_ENABLED" {
+						Expect(entry.Value).To(Equal("true"))
+						hasGracefulShutdown = true
+					}
+				}
+			}
+			Expect(hasLongInterval).To(BeTrue(), "target pod did not pick up the long snapshot interval")
+			Expect(hasGracefulShutdown).To(BeTrue(), "target pod did not enable graceful shutdown")
+			Expect(oldPod.Status.ContainerStatuses).NotTo(BeEmpty())
+			for _, status := range oldPod.Status.ContainerStatuses {
+				Expect(status.State.Running).NotTo(BeNil(), "target pod container %s is not running", status.Name)
+				Expect(time.Since(status.State.Running.StartedAt.Time)).To(BeNumerically("<", 2*time.Hour-3*time.Minute),
+					"periodic snapshot could run before the two-minute drain finishes")
+			}
 
 			By(fmt.Sprintf("draining node %s so the cacheserver pod is gracefully evicted", targetNode))
 			// drain cordons the node and then evicts pods

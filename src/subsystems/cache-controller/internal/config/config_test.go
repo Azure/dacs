@@ -64,3 +64,33 @@ func TestImagePullSecrets(t *testing.T) {
 		})
 	}
 }
+
+func TestGracefulShutdownConfig(t *testing.T) {
+	const key = "CACHE_CONTROLLER_CACHESERVERGRACEFULSHUTDOWNENABLED"
+	for _, value := range []string{"unset", "false", "true", "invalid"} {
+		t.Run(value, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			viper.SetDefault("cacheServerImage", "cache-server:test")
+			t.Setenv(key, value)
+			if value == "unset" {
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := loadConfigInternal("")
+			if value == "invalid" {
+				if err == nil {
+					t.Fatal("expected invalid boolean configuration to fail")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.CacheServerGracefulShutdownEnabled != (value == "true") {
+				t.Errorf("unexpected graceful shutdown flag: %v", cfg.CacheServerGracefulShutdownEnabled)
+			}
+		})
+	}
+}

@@ -24,3 +24,5 @@ shortTermNodeLossThresholdDuration: 10m # Duration to consider a node loss as sh
 # Optional: override cache server snapshot cadence (default 300s).
 # To use a smaller cadence, uncomment and set a value, e.g.:
 # cacheServerSnapshotIntervalSeconds: 30
+# Opt in to graceful CacheServer shutdown on selected staging clusters only.
+cacheServerGracefulShutdownEnabled: false
