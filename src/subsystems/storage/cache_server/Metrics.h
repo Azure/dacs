@@ -41,4 +41,12 @@ class Metrics {
         static void IncrementPassiveOpens(uint64_t delta);
         static void UpdateOpenFdCount(std::size_t count);
         static void IncrementAcceptError(int errnum);
+
+        // TachyonKV locator cache metrics
+        static void IncrementLocatorLookups(bool bHit);
+        static void IncrementLocatorRegistrations();
+        static void IncrementLocatorUnregisterMissingGeneration();
+        static void IncrementLocatorUnregisterNotFound();
+        static void IncrementTTLExtensions();
+        static void UpdateLocatorCounts();
 };
