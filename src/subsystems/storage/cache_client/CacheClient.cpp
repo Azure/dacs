@@ -14,6 +14,7 @@
 
 #include "CacheClient.h"
 
+#include <exception>
 #include <memory>
 #include <stdint.h>
 
@@ -90,6 +91,28 @@ extern "C" CacheClientStatus Initialize(
                                          checksumMetadataPolicy);
 }
 //---------------------------------------------------------------------------------------------------------------------
+extern "C" CacheClientStatus GetCacheServerHostnames(
+    /*[outopt]*/ char* strServers,
+    /*[inout] */ uint64_t* nLength)
+{
+    // The impl copies hostnames into STL containers, which can throw (for example std::bad_alloc). An
+    // exception must not cross this extern "C" boundary, where it would terminate the host process.
+    try
+    {
+        return GetImplInstance()->GetCacheServerHostnames(strServers, nLength);
+    }
+    catch (const std::exception& e)
+    {
+        LOG_ERROR("GetCacheServerHostnames failed with exception: {}", e.what());
+        return CacheClientStatus::INTERNAL_ERROR;
+    }
+    catch (...)
+    {
+        LOG_ERROR("GetCacheServerHostnames failed with an unknown exception");
+        return CacheClientStatus::INTERNAL_ERROR;
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
 extern "C" CacheClientStatus Upload(
     /*[in]*/ const char* strCacheKey,
     /*[in]*/ const void* pBuffer,
@@ -111,6 +134,48 @@ extern "C" CacheClientStatus Download(
     /*[inopt]*/ const char* strEncryptionKey)
 {
     return GetImplInstance()->Download(strCacheKey, pBuffer, nLength, pMetadata, strEncryptionKey);
+}
+//---------------------------------------------------------------------------------------------------------------------
+extern "C" CacheClientStatus UploadToServer(
+    /*[in]*/ const char* strTargetServer,
+    /*[in]*/ const char* strCacheKey,
+    /*[in]*/ const void* pBuffer,
+    /*[in]*/ const uint64_t nLength,
+    /*[in]*/ const uint32_t nExpirySeconds,
+    /*[in]*/ const char* strGroupId,
+    /*[in]*/ const Metadata* pMetadata,
+    /*[in]*/ const char* strEncryptionKey)
+{
+    return GetImplInstance()->Upload(
+        strCacheKey, pBuffer, nLength, nExpirySeconds, strGroupId, pMetadata, strEncryptionKey,
+        true, nullptr, strTargetServer);
+}
+//---------------------------------------------------------------------------------------------------------------------
+extern "C" CacheClientStatus DownloadFromServer(
+    /*[in]*/ const char* strTargetServer,
+    /*[in]*/ const char* strCacheKey,
+    /*[out]*/ void* pBuffer,
+    /*[inout]*/ uint64_t* nLength,
+    /*[outopt]*/ Metadata* pMetadata,
+    /*[inopt]*/ const char* strEncryptionKey)
+{
+    return GetImplInstance()->Download(
+        strCacheKey, pBuffer, nLength, pMetadata, strEncryptionKey,
+        0, true, nullptr, strTargetServer);
+}
+//---------------------------------------------------------------------------------------------------------------------
+extern "C" CacheClientStatus DownloadRangeFromServer(
+    /*[in]*/ const char* strTargetServer,
+    /*[in]*/ const char* strCacheKey,
+    /*[out]*/ void* pBuffer,
+    /*[in]*/ uint64_t nOffset,
+    /*[inout]*/ uint64_t* nLength,
+    /*[outopt]*/ Metadata* pMetadata,
+    /*[inopt]*/ const char* strEncryptionKey)
+{
+    return GetImplInstance()->Download(
+        strCacheKey, pBuffer, nLength, pMetadata, strEncryptionKey,
+        nOffset, true, nullptr, strTargetServer);
 }
 //---------------------------------------------------------------------------------------------------------------------
 extern "C" CacheClientStatus DeleteGroup(/*[in]*/ const char* strGroupId)
