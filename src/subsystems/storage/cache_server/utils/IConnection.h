@@ -14,8 +14,10 @@
 
 #pragma once
 //---------------------------------------------------------------------------------------------------------------------
-#include <sys/types.h>
+#include <chrono>
 #include <cstdint>
+#include <optional>
+#include <sys/types.h>
 //---------------------------------------------------------------------------------------------------------------------
 class IConnection
 {
@@ -57,6 +59,31 @@ class IConnection
         // Identifier to uniquely identify this connection
         virtual int GetId() = 0;
 
+        virtual void AddDiskReadDuration(std::chrono::steady_clock::duration duration)
+        {
+            m_diskReadDuration = m_diskReadDuration.value_or(std::chrono::steady_clock::duration::zero()) + duration;
+        }
+
+        virtual std::optional<std::chrono::steady_clock::duration> GetDiskReadDuration() const
+        {
+            return m_diskReadDuration;
+        }
+
+        // Accumulated upload file-write and fsync time, excluding network receive time.
+        virtual void AddDiskWriteDuration(std::chrono::steady_clock::duration duration)
+        {
+            m_diskWriteDuration = m_diskWriteDuration.value_or(std::chrono::steady_clock::duration::zero()) + duration;
+        }
+
+        virtual std::optional<std::chrono::steady_clock::duration> GetDiskWriteDuration() const
+        {
+            return m_diskWriteDuration;
+        }
+
         virtual ~IConnection() = default;
+
+      private:
+        std::optional<std::chrono::steady_clock::duration> m_diskReadDuration;
+        std::optional<std::chrono::steady_clock::duration> m_diskWriteDuration;
 };
 //---------------------------------------------------------------------------------------------------------------------

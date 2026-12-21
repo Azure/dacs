@@ -24,6 +24,7 @@
 #include "cache.pb.h"
 #include "Logger.h"
 #include <iostream>
+#include <optional>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -240,9 +241,17 @@ void HandleSocket(int epollFd)
         }
 
         auto end_time = std::chrono::steady_clock::now();
-        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
-        Metrics::RegisterRequest(
-            eRequestType, eResponseCode, static_cast<double>(duration.count()), nFileSize);
+        RequestTiming timing;
+        timing.totalMs = std::chrono::duration<double, std::milli>(end_time - start_time).count();
+        if (const auto transfer = socketConnection.GetLastTransferDuration())
+        {
+            timing.transferMs = std::chrono::duration<double, std::milli>(*transfer).count();
+        }
+        if (const auto diskWrite = socketConnection.GetDiskWriteDuration())
+        {
+            timing.diskWriteMs = std::chrono::duration<double, std::milli>(*diskWrite).count();
+        }
+        Metrics::RegisterRequest(Transport::Tcp, eRequestType, eResponseCode, nFileSize, timing);
         Metrics::DecrementActiveConnections();
     }
 }

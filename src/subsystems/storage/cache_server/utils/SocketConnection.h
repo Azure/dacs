@@ -15,6 +15,8 @@
 #pragma once
 //---------------------------------------------------------------------------------------------------------------------
 #include "IConnection.h"
+#include <chrono>
+#include <optional>
 #include <stdint.h>
 //---------------------------------------------------------------------------------------------------------------------
 class SocketConnection : public IConnection
@@ -50,9 +52,14 @@ class SocketConnection : public IConnection
             );
 
         int GetId();
-        
+
+        // Duration of the sendfile() performed by the most recent Sendfile(); set only when a transfer occurred.
+        std::optional<std::chrono::steady_clock::duration> GetLastTransferDuration() const;
+
     private:
         const int m_socketFd;
         int m_corkState;
+
+        std::optional<std::chrono::steady_clock::duration> m_transferDuration;
 };
 //---------------------------------------------------------------------------------------------------------------------

@@ -93,11 +93,22 @@ static bool ReadFileDataZeroCopy(/*[in]*/ IConnection& clientConnection,
             totalRead = uploadRequest.filesize();
 
             // Opt in to persistence before the caller renames the temp file.
-            if (fsyncEnabled && fsync(fileFd) != 0)
+            if (fsyncEnabled)
             {
-                LOG_WARN_REQID("fsync failed for temp file: {}, errno: {}:{}",
-                               uploadRequest, strTempFileName, errno, strerror(errno));
-                bRecvOk = false;
+                const auto diskWriteStart = std::chrono::steady_clock::now();
+                if (fsync(fileFd) != 0)
+                {
+                    LOG_WARN_REQID("fsync failed for temp file: {}, errno: {}:{}",
+                                   uploadRequest,
+                                   strTempFileName,
+                                   errno,
+                                   strerror(errno));
+                    bRecvOk = false;
+                }
+                else
+                {
+                    clientConnection.AddDiskWriteDuration(std::chrono::steady_clock::now() - diskWriteStart);
+                }
             }
         }
 
@@ -282,6 +293,7 @@ static bool ReadFileDataWithBuffer(/*[in]*/ IConnection& clientConnection,
         // response (not a broken pipe).
         if (bNoDiscard && !bWriteError)
         {
+            const auto diskWriteStart = std::chrono::steady_clock::now();
             size_t bytesWritten = 0;
             while (bytesWritten < bufferPos)
             {
@@ -304,17 +316,32 @@ static bool ReadFileDataWithBuffer(/*[in]*/ IConnection& clientConnection,
                 }
                 bytesWritten += static_cast<size_t>(w);
             }
+            if (!bWriteError)
+            {
+                clientConnection.AddDiskWriteDuration(std::chrono::steady_clock::now() - diskWriteStart);
+            }
         }
     }
 
     if (bNoDiscard)
     {
         // Opt in to persistence before the caller renames the temp file.
-        if (!bWriteError && fsyncEnabled && fsync(fileFd) != 0)
+        if (!bWriteError && fsyncEnabled)
         {
-            LOG_WARN_REQID("fsync failed for file: {}. errno: {}:{}",
-                           uploadRequest, uploadRequest.filename(), errno, strerror(errno));
-            bWriteError = true;
+            const auto diskWriteStart = std::chrono::steady_clock::now();
+            if (fsync(fileFd) != 0)
+            {
+                LOG_WARN_REQID("fsync failed for file: {}. errno: {}:{}",
+                               uploadRequest,
+                               uploadRequest.filename(),
+                               errno,
+                               strerror(errno));
+                bWriteError = true;
+            }
+            else
+            {
+                clientConnection.AddDiskWriteDuration(std::chrono::steady_clock::now() - diskWriteStart);
+            }
         }
 
         if (close(fileFd) < 0)

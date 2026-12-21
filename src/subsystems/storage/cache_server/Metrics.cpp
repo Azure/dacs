@@ -13,11 +13,15 @@
 // limitations under the License.
 
 #include "Metrics.h"
-#include "Utils.h"
+
 #include <iostream>
+#include <string>
+#include <string_view>
+
 #include "Logger.h"
 #include "MetricsStore.h"
-#include <string>
+#include "StorageMetrics.h"
+#include "Utils.h"
 
 using namespace std;
 
@@ -30,14 +34,40 @@ void Metrics::Init()
               "Request::TypeCase and MetricsStore::m_arrRequestTypes are out of sync");
     static_assert(MetricsStore::m_arrResponseCodes.size() == (int)ResponseCode::END_MARKER,
               "ResponseCode and MetricsStore::m_arrResponseCodes are out of sync");
-    
+    static_assert(MetricsStore::m_arrTransports.size() == static_cast<size_t>(Transport::Count),
+                  "Transport and MetricsStore::m_arrTransports are out of sync");
+
     LOG_INFO("Initializing cache server metrics");
     MetricsStore::s_instance.m_spRegistry = std::make_shared<prometheus::Registry>();
     MetricsStore::s_instance.m_sExposerAddress = "0.0.0.0:" + GetCacheServerMetricPort();
     MetricsStore::s_instance.m_pExposer = std::make_shared<prometheus::Exposer>(MetricsStore::s_instance.m_sExposerAddress);
     MetricsStore::s_instance.m_pExposer->RegisterCollectable(MetricsStore::s_instance.m_spRegistry);
     MetricsStore::s_instance.m_serverHostName = GetServerHostName();
-    
+
+    STORAGE_METRIC_INITIALIZE();
+    const Dacs::Metrics::Labels defaultLabels{{"instance", MetricsStore::s_instance.m_serverHostName}};
+    STORAGE_METRIC_REGISTER("cache_server_request_counter", "Number of requests.", defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_successful_request_latency_ms",
+                            "Successful request latency: TCP worker handling, IB enqueue to response SEND completion.",
+                            defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_download_request_size_bytes", "Size of download requests.", defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_upload_request_size_bytes", "Size of upload requests.", defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_successful_download_transfer_latency_ms",
+                            "Successful download transfer latency: TCP Sendfile duration, IB SEND post to completion.",
+                            defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_successful_download_queuing_latency_ms",
+                            "Time a download waits in the server's request handler queue before processing.",
+                            defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_successful_download_disk_read_latency_ms",
+                            "Disk read latency during download (RDMA).",
+                            defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_successful_upload_queuing_latency_ms",
+                            "Time an upload waits in the server's request handler queue before processing.",
+                            defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_successful_upload_disk_write_latency_ms",
+                            "Upload file-write latency, including fsync when enabled; excludes network receive time.",
+                            defaultLabels);
+
     MetricsStore::s_instance.m_pActiveConnectionsGauge = &prometheus::BuildGauge()
             .Name("cache_server_active_connections")
             .Help("Number of active connections.")
@@ -88,44 +118,85 @@ void Metrics::Init()
             .Help("Total accept() errors, labeled by errno value.")
             .Register(*MetricsStore::s_instance.m_spRegistry);
 
-    const size_t nSize = MetricsStore::m_arrRequestTypes.size();
-    MetricsStore::s_instance.m_vecSuccessfulRequestLatencies.resize(nSize);
+    size_t nSize = MetricsStore::m_arrRequestTypes.size();
+    size_t nTransports = MetricsStore::m_arrTransports.size();
+    size_t requestVecSize = MetricsStore::m_arrResponseCodes.size();
+    MetricsStore::s_instance.m_vecSuccessfulRequestLatencies.assign(nTransports, std::vector<prometheus::Histogram*>(nSize));
+    MetricsStore::s_instance.m_vecRequestCounter.assign(nTransports, std::vector<std::vector<prometheus::Counter*>>(nSize, std::vector<prometheus::Counter*>(requestVecSize)));
+    MetricsStore::s_instance.m_vecDownloadRequestSizeHistogram.resize(nTransports);
+    MetricsStore::s_instance.m_vecUploadRequestSizeHistogram.resize(nTransports);
+    MetricsStore::s_instance.m_vecQueuingDuration.assign(nTransports, nullptr);
+    MetricsStore::s_instance.m_vecTransferDuration.assign(nTransports, nullptr);
+    MetricsStore::s_instance.m_vecDiskReadDuration.assign(nTransports, nullptr);
+    MetricsStore::s_instance.m_vecUploadQueuingDuration.assign(nTransports, nullptr);
+    MetricsStore::s_instance.m_vecDiskWriteDuration.assign(nTransports, nullptr);
 
-    for (size_t i = 0; i < nSize; i++)
+    for (size_t t = 0; t < nTransports; t++)
     {
-        //creates a histogram with the following bucket intervals 0-5.0, 0.5-10.0 ...., 5000.0-10000.0, 10000.0-inf
-        prometheus::Histogram::BucketBoundaries buckets = {5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0};
-        std::string str = MetricsStore::m_arrRequestTypes[i];
-        MetricsStore::s_instance.m_vecSuccessfulRequestLatencies[i] = &prometheus::BuildHistogram()
-                .Name("cache_server_successful_request_latency_ms")
-                .Help("Latency of successful requests.")
-                .Register(*MetricsStore::s_instance.m_spRegistry)
-            .Add({{"instance", MetricsStore::s_instance.m_serverHostName}, {"request_type", str}, {"status", MetricsStore::m_arrResponseCodes[static_cast<size_t>(ResponseCode::SUCCESS)]}}, buckets);
-
-        const size_t requestVecSize = MetricsStore::m_arrResponseCodes.size();
-        MetricsStore::s_instance.m_vecRequestCounter.push_back(std::vector<prometheus::Counter*>(requestVecSize));
-        for(size_t j = 0; j < requestVecSize; j++)
+        std::string transport = MetricsStore::m_arrTransports[t];
+        // Sub-millisecond resolution (IB transfer/disk-read are often <1 ms) plus the existing coarse tail.
+        prometheus::Histogram::BucketBoundaries buckets = {0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0};
+        for (size_t i = 0; i < nSize; i++)
         {
-            std::string errorCode = MetricsStore::m_arrResponseCodes[j];
-            MetricsStore::s_instance.m_vecRequestCounter[i][j] = &prometheus::BuildCounter()
-                    .Name("cache_server_request_counter")
-                    .Help("Number of requests.")
+            std::string str = MetricsStore::m_arrRequestTypes[i];
+            MetricsStore::s_instance.m_vecSuccessfulRequestLatencies[t][i] =
+                &prometheus::BuildHistogram()
+                     .Name("cache_server_successful_request_latency_ms")
+                     .Help("Successful request latency: TCP worker handling, IB enqueue to response SEND completion.")
+                     .Register(*MetricsStore::s_instance.m_spRegistry)
+                     .Add({{"instance", MetricsStore::s_instance.m_serverHostName},
+                           {"transport", transport},
+                           {"request_type", str},
+                           {"status", MetricsStore::m_arrResponseCodes[static_cast<size_t>(ResponseCode::SUCCESS)]}},
+                          buckets);
+
+            for( size_t j = 0; j < requestVecSize; j++)
+            {
+                std::string errorCode = MetricsStore::m_arrResponseCodes[j];
+                MetricsStore::s_instance.m_vecRequestCounter[t][i][j] = &prometheus::BuildCounter()
+                        .Name("cache_server_request_counter")
+                        .Help("Number of requests.")
+                        .Register(*MetricsStore::s_instance.m_spRegistry)
+                        .Add({{"instance", MetricsStore::s_instance.m_serverHostName}, {"transport", transport}, {"request_type", str}, {"status", errorCode}});
+            }
+        }
+
+        prometheus::Histogram::BucketBoundaries sizeBuckets = {131072, 524288, 1048576, 4194304, 16777216, 33554432, 67108864};
+        MetricsStore::s_instance.m_vecDownloadRequestSizeHistogram[t] = &prometheus::BuildHistogram()
+                .Name("cache_server_download_request_size_bytes")
+                .Help("Size of download requests with successful operation and response sending.")
+                .Register(*MetricsStore::s_instance.m_spRegistry)
+                .Add({{"instance", MetricsStore::s_instance.m_serverHostName}, {"transport", transport}}, sizeBuckets);
+        MetricsStore::s_instance.m_vecUploadRequestSizeHistogram[t] = &prometheus::BuildHistogram().
+                Name("cache_server_upload_request_size_bytes")
+                .Help("Size of upload requests with successful operation and response sending.")
+                .Register(*MetricsStore::s_instance.m_spRegistry)
+                .Add({{"instance", MetricsStore::s_instance.m_serverHostName}, {"transport", transport}}, sizeBuckets);
+
+        // Transfer and upload disk-write are available on both transports; queuing and disk-read are RDMA-only.
+        auto registerLatencyPhase = [&](const char* name, const char* help)
+        {
+            return &prometheus::BuildHistogram()
+                    .Name(name)
+                    .Help(help)
                     .Register(*MetricsStore::s_instance.m_spRegistry)
-                    .Add({{"instance", MetricsStore::s_instance.m_serverHostName}, {"request_type", str}, {"status", errorCode}});
+                .Add({{"instance", MetricsStore::s_instance.m_serverHostName}, {"transport", transport}}, buckets);
+        };
+        MetricsStore::s_instance.m_vecTransferDuration[t] = registerLatencyPhase(
+            "cache_server_successful_download_transfer_latency_ms", "Successful download transfer latency: TCP Sendfile duration, IB SEND post to completion.");
+        MetricsStore::s_instance.m_vecDiskWriteDuration[t] =
+            registerLatencyPhase("cache_server_successful_upload_disk_write_latency_ms",
+                                 "Upload file-write latency, including fsync when enabled; excludes network receive time.");
+        if (t == static_cast<size_t>(Transport::Ib))
+        {
+            MetricsStore::s_instance.m_vecQueuingDuration[t] = registerLatencyPhase(
+                "cache_server_successful_download_queuing_latency_ms", "Time a download waits in the server's request handler queue before processing.");
+            MetricsStore::s_instance.m_vecDiskReadDuration[t] = registerLatencyPhase(
+                "cache_server_successful_download_disk_read_latency_ms", "Disk read latency during download (RDMA).");
+            MetricsStore::s_instance.m_vecUploadQueuingDuration[t] = registerLatencyPhase(
+                "cache_server_successful_upload_queuing_latency_ms", "Time an upload waits in the server's request handler queue before processing.");
         }
     }
-
-    prometheus::Histogram::BucketBoundaries sizeBuckets = {100000, 512000, 1024000, 4*1024000, 16*1024000};
-    MetricsStore::s_instance.m_pDownloadRequestSizeHistogram = &prometheus::BuildHistogram()
-            .Name("cache_server_download_request_size_bytes")
-            .Help("Size of download requests.")
-            .Register(*MetricsStore::s_instance.m_spRegistry)
-            .Add({{"instance", MetricsStore::s_instance.m_serverHostName}}, sizeBuckets);
-    MetricsStore::s_instance.m_pUploadRequestSizeHistogram = &prometheus::BuildHistogram().
-            Name("cache_server_upload_request_size_bytes")
-            .Help("Size of upload requests.")
-            .Register(*MetricsStore::s_instance.m_spRegistry)
-            .Add({{"instance", MetricsStore::s_instance.m_serverHostName}}, sizeBuckets);
 
 }
 //---------------------------------------------------------------------------------------------------------------------
@@ -139,42 +210,82 @@ void Metrics::DecrementActiveConnections()
     MetricsStore::s_instance.m_pActiveConnectionsGauge->Decrement();
 }
 //---------------------------------------------------------------------------------------------------------------------
-void Metrics::RegisterRequest(enum Request::TypeCase eRequestType,
-                              enum ResponseCode eResponseCode,
-                              double dLatency,
-                              std::size_t nBytes)
+static void ObservePhase(prometheus::Histogram* pHistogram,
+                         std::string_view metricName,
+                         const std::optional<double>& value,
+                         const Dacs::Metrics::Labels& labels)
 {
-    const size_t requestIndex = static_cast<size_t>(eRequestType);
-
-    switch (eResponseCode)
+    if (value.has_value() && pHistogram != nullptr)
     {
-        case ResponseCode::SUCCESS:
-            MetricsStore::s_instance.m_vecRequestCounter[requestIndex][static_cast<size_t>(ResponseCode::SUCCESS)]->Increment();
-            MetricsStore::s_instance.m_vecSuccessfulRequestLatencies[requestIndex]->Observe(dLatency);
-            if(eRequestType == Request::TypeCase::kDownloadrequest)
-            {
-                MetricsStore::s_instance.m_pDownloadRequestSizeHistogram->Observe(static_cast<double>(nBytes));
-            }
-            else if (eRequestType == Request::TypeCase::kUploadrequest)
-            {
-                MetricsStore::s_instance.m_pUploadRequestSizeHistogram->Observe(static_cast<double>(nBytes));
-            }
-            break;
-        case ResponseCode::INVALID_TRANSITION:
-            MetricsStore::s_instance.m_vecRequestCounter[requestIndex][static_cast<size_t>(ResponseCode::INVALID_TRANSITION)]->Increment();
-            break;
-        case ResponseCode::BAD_REQUEST:
-            MetricsStore::s_instance.m_vecRequestCounter[requestIndex][static_cast<size_t>(ResponseCode::BAD_REQUEST)]->Increment();
-            break;
-        case ResponseCode::INTERNAL_ERROR:
-            MetricsStore::s_instance.m_vecRequestCounter[requestIndex][static_cast<size_t>(ResponseCode::INTERNAL_ERROR)]->Increment();
-            break;
-        case ResponseCode::NETWORK_ERROR:
-            MetricsStore::s_instance.m_vecRequestCounter[requestIndex][static_cast<size_t>(ResponseCode::NETWORK_ERROR)]->Increment();
-            break;
-        default:
-            MetricsStore::s_instance.m_vecRequestCounter[requestIndex][static_cast<size_t>(ResponseCode::NOT_SET)]->Increment();
-            break;         
+        pHistogram->Observe(*value);
+        STORAGE_METRIC_OBSERVE_HISTOGRAM(metricName, *value, labels);
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
+void Metrics::RegisterRequest(Transport transport,
+                              enum Request::TypeCase eRequestType,
+                              enum ResponseCode eResponseCode,
+                              std::size_t nBytes,
+                              const RequestTiming& timing)
+{
+    const size_t t = static_cast<size_t>(transport);
+    size_t requestIndex = static_cast<size_t>(eRequestType);
+    if (requestIndex >= MetricsStore::m_arrRequestTypes.size())
+    {
+        LOG_WARN("Invalid request type for metrics: {}", static_cast<int>(eRequestType));
+        requestIndex = static_cast<size_t>(Request::TYPE_NOT_SET);
+    }
+    size_t responseIndex = static_cast<size_t>(eResponseCode);
+    if (responseIndex >= MetricsStore::m_arrResponseCodes.size())
+    {
+        responseIndex = static_cast<size_t>(ResponseCode::NOT_SET);
+    }
+    const Dacs::Metrics::Labels transportLabels{{"instance", MetricsStore::s_instance.m_serverHostName},
+                                                   {"transport", MetricsStore::m_arrTransports[t]}};
+    auto requestLabels = transportLabels;
+    requestLabels["request_type"] = MetricsStore::m_arrRequestTypes[requestIndex];
+    requestLabels["status"] = MetricsStore::m_arrResponseCodes[responseIndex];
+    MetricsStore::s_instance.m_vecRequestCounter[t][requestIndex][responseIndex]->Increment();
+    STORAGE_METRIC_COUNTER_INCREMENT("cache_server_request_counter", 1, requestLabels);
+
+    if (eResponseCode == ResponseCode::SUCCESS)
+    {
+        ObservePhase(MetricsStore::s_instance.m_vecSuccessfulRequestLatencies[t][requestIndex],
+                     "cache_server_successful_request_latency_ms",
+                     timing.totalMs,
+                     requestLabels);
+        if (eRequestType == Request::TypeCase::kDownloadrequest)
+        {
+            MetricsStore::s_instance.m_vecDownloadRequestSizeHistogram[t]->Observe(static_cast<double>(nBytes));
+            STORAGE_METRIC_OBSERVE_HISTOGRAM(
+                "cache_server_download_request_size_bytes", static_cast<double>(nBytes), transportLabels);
+            ObservePhase(MetricsStore::s_instance.m_vecQueuingDuration[t],
+                         "cache_server_successful_download_queuing_latency_ms",
+                         timing.queuingMs,
+                         transportLabels);
+            ObservePhase(MetricsStore::s_instance.m_vecTransferDuration[t],
+                         "cache_server_successful_download_transfer_latency_ms",
+                         timing.transferMs,
+                         transportLabels);
+            ObservePhase(MetricsStore::s_instance.m_vecDiskReadDuration[t],
+                         "cache_server_successful_download_disk_read_latency_ms",
+                         timing.diskReadMs,
+                         transportLabels);
+        }
+        else if (eRequestType == Request::TypeCase::kUploadrequest)
+        {
+            MetricsStore::s_instance.m_vecUploadRequestSizeHistogram[t]->Observe(static_cast<double>(nBytes));
+            STORAGE_METRIC_OBSERVE_HISTOGRAM(
+                "cache_server_upload_request_size_bytes", static_cast<double>(nBytes), transportLabels);
+            ObservePhase(MetricsStore::s_instance.m_vecUploadQueuingDuration[t],
+                         "cache_server_successful_upload_queuing_latency_ms",
+                         timing.queuingMs,
+                         transportLabels);
+            ObservePhase(MetricsStore::s_instance.m_vecDiskWriteDuration[t],
+                         "cache_server_successful_upload_disk_write_latency_ms",
+                         timing.diskWriteMs,
+                         transportLabels);
+        }
     }
 }
 //---------------------------------------------------------------------------------------------------------------------

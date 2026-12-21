@@ -124,6 +124,7 @@ bool DownloadFile(IConnection& clientConnection, const DownloadRequest& download
     downloadResponse.set_filesize(downloadFileSize);
     
     downloadResponse.set_isfulldownload(cacheInfo.m_fileSize == downloadFileSize);
+    nFileSize = downloadFileSize;
 
     if (cacheInfo.m_status == CacheManager::CacheStatus::COMPLETED && downloadFileSize > 0) 
     {
@@ -131,6 +132,7 @@ bool DownloadFile(IConnection& clientConnection, const DownloadRequest& download
         {
             LOG_WARN_REQID("Error sending response to client for file: {}", downloadRequest, downloadRequest.filename());
             eResponseCode = ResponseCode::NETWORK_ERROR;
+            nFileSize = 0;
             return false;
         }
 
@@ -147,6 +149,7 @@ bool DownloadFile(IConnection& clientConnection, const DownloadRequest& download
                 CacheManager::GetInstance().ResetCacheInfo(downloadRequest.filename(), downloadFileSize);
             }
             eResponseCode = ResponseCode::INTERNAL_ERROR;
+            nFileSize = 0;
             return false;
         }
 
@@ -160,9 +163,9 @@ bool DownloadFile(IConnection& clientConnection, const DownloadRequest& download
         {
             LOG_WARN_REQID("Failed to send file: {} to client id: {}", downloadRequest, downloadRequest.filename(), clientConnection.GetId());
             eResponseCode = ResponseCode::NETWORK_ERROR;
+            nFileSize = 0;
             return false;
         }
-        nFileSize = downloadFileSize;
         LOG_DEBUG_REQID("downloaded and sent file to client successfully: {}", downloadRequest, downloadRequest.filename());
     }
     else
@@ -171,9 +174,9 @@ bool DownloadFile(IConnection& clientConnection, const DownloadRequest& download
         {
             LOG_WARN_REQID("Error sending response to client for file: {}", downloadRequest, downloadRequest.filename());
             eResponseCode = ResponseCode::NETWORK_ERROR;
+            nFileSize = 0;
             return false;
         }
-        nFileSize = downloadFileSize;
         return true;
     }
 

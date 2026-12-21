@@ -12,11 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#pragma once
+
 #include <prometheus/exposer.h>
 #include <prometheus/gauge.h>
+#include <prometheus/histogram.h>
 #include <prometheus/registry.h>
 #include <prometheus/counter.h>
+#include <array>
 #include <unordered_map>
+#include <vector>
 #include "ResponseCode.h"
 #include "cache.pb.h"
 
@@ -32,10 +37,20 @@ class MetricsStore
     prometheus::Gauge* m_pActiveConnectionsGauge;
     prometheus::Gauge* m_pCacheSizeGauge;
     prometheus::Gauge* m_pListenBacklogMaxGauge;
-    std::vector<prometheus::Histogram*> m_vecSuccessfulRequestLatencies;
-    std::vector<std::vector<prometheus::Counter*>> m_vecRequestCounter;
-    prometheus::Histogram* m_pDownloadRequestSizeHistogram;
-    prometheus::Histogram* m_pUploadRequestSizeHistogram;
+    // Indexed by [transport][requestType].
+    std::vector<std::vector<prometheus::Histogram*>> m_vecSuccessfulRequestLatencies;
+    // Indexed by [transport][requestType][responseCode].
+    std::vector<std::vector<std::vector<prometheus::Counter*>>> m_vecRequestCounter;
+    // Indexed by [transport].
+    std::vector<prometheus::Histogram*> m_vecDownloadRequestSizeHistogram;
+    std::vector<prometheus::Histogram*> m_vecUploadRequestSizeHistogram;
+    // Download-latency phase durations (ms), indexed by [transport]. Queuing and disk-read are RDMA-only (nullptr for TCP).
+    std::vector<prometheus::Histogram*> m_vecQueuingDuration;
+    std::vector<prometheus::Histogram*> m_vecTransferDuration;
+    std::vector<prometheus::Histogram*> m_vecDiskReadDuration;
+    // Upload queue duration (ms), indexed by [transport]. RDMA-only (nullptr for TCP).
+    std::vector<prometheus::Histogram*> m_vecUploadQueuingDuration;
+    std::vector<prometheus::Histogram*> m_vecDiskWriteDuration;
     prometheus::Counter* m_pAcceptQueueOverflowsCounter;
     prometheus::Counter* m_pListenDropsCounter;
     prometheus::Counter* m_pSynQueueFullDropsCounter;
@@ -64,5 +79,6 @@ class MetricsStore
       "NetworkError",
       "NotSet"
   };
+    constexpr static std::array<const char*, 2> m_arrTransports = { "tcp", "ib" };
     static MetricsStore s_instance;
 };

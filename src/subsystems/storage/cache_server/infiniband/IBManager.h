@@ -15,6 +15,8 @@
 #pragma once
 //---------------------------------------------------------------------------------------------------------------------
 #include "IBConstants.h"
+#include "IBConnection.h"
+#include "IBRequestTracker.h"
 #include "IBUtils.h"
 #include "cache.pb.h"
 #include <pthread.h>
@@ -65,6 +67,12 @@ class IBManager
         };
 
     private:
+        struct QueuedRequest
+        {
+            ibv_wc wc;
+            IBRequestTracker::RequestState metrics;
+        };
+
         IBManager();
         ~IBManager();
 
@@ -75,7 +83,7 @@ class IBManager
         void RequestHandlerThread();
 
         // Process a completed receive work request
-        void ProcessRequest(/*[in ]*/ const ibv_wc& wc);
+        void ProcessRequest(QueuedRequest request);
 
         // Post a memory buffer for receiving incoming requests
         // Safe to call duplicately from same buffer.
@@ -101,9 +109,10 @@ class IBManager
         IbDevice m_ibDevice;
 
         std::unique_ptr<QPManager> m_qpManager;
+        IBRequestTracker m_requestTracker;
 
         // Ready Queue of IB work completions received from remote clients
-        std::queue<ibv_wc>                                                  m_ibRequestQueue;
+        std::queue<QueuedRequest>                                           m_ibRequestQueue;
         std::mutex                                                          m_mutexIBRequestQ;
         std::condition_variable                                             m_cvQueue;
 
