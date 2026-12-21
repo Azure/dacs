@@ -13,6 +13,7 @@
 // limitations under the License.
 #include "LocatorCache.h"
 #include "FlatMapIndex.h"
+#include "FlatRadixIndex.h"
 #include "LoggingApi.h"
 
 #include <utility>
@@ -26,6 +27,7 @@ LocatorCache::LocatorCache(std::unique_ptr<ILocatorIndex> pIndex)
     : m_nNodeId(0)
     , m_nNumNodes(0)
     , m_pIndex(pIndex ? std::move(pIndex) : std::make_unique<FlatMapIndex>())
+    // , m_pIndex(pIndex ? std::move(pIndex) : std::make_unique<FlatRadixIndex>())
 {
 }
 
