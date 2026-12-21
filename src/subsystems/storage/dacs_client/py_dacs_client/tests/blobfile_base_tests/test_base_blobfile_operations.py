@@ -28,7 +28,7 @@ import pytest
 import blobfile as bf
 
 # MD5 is only used as a test checksum; usedforsecurity=False (Python 3.9+) keeps it working under FIPS.
-_MD5_KWARGS = {"usedforsecurity": False} if sys.version_info >= (3, 9) else {}
+_NON_SECURITY_HASH_KWARGS = {"usedforsecurity": False} if sys.version_info >= (3, 9) else {}
 
 
 # Shared fixtures
@@ -190,7 +190,7 @@ class TestBasicOperations:
             f"{test_context['test_path']}/{test_context['test_id']}-integrity.bin"
         )
         test_data = bytes([(i * 17 + 23) % 256 for i in range(5000)])  # 5KB
-        original_md5 = hashlib.md5(test_data, **_MD5_KWARGS).hexdigest()  # CodeQL [SM02167] test checksum, not cryptographic
+        original_md5 = hashlib.md5(test_data, **_NON_SECURITY_HASH_KWARGS).hexdigest()  # CodeQL [SM02167] test checksum, not cryptographic; DevSkim: ignore DS126858
 
         with bf.BlobFile(test_file, "wb") as f:
             f.write(test_data)
@@ -198,7 +198,7 @@ class TestBasicOperations:
         with bf.BlobFile(test_file, "rb") as f:
             read_data = f.read()
 
-        read_md5 = hashlib.md5(read_data, **_MD5_KWARGS).hexdigest()  # CodeQL [SM02167] test checksum, not cryptographic
+        read_md5 = hashlib.md5(read_data, **_NON_SECURITY_HASH_KWARGS).hexdigest()  # CodeQL [SM02167] test checksum, not cryptographic; DevSkim: ignore DS126858
 
         assert len(read_data) == len(test_data), "Data length should match"
         assert read_md5 == original_md5, "MD5 checksums should match"
@@ -1689,7 +1689,7 @@ class TestMetadataOperations:
         test_data = b"Test data for MD5 calculation"
 
         # Calculate expected MD5
-        expected_md5 = hashlib.md5(test_data, **_MD5_KWARGS).hexdigest()  # CodeQL [SM02167] test checksum, not cryptographic
+        expected_md5 = hashlib.md5(test_data, **_NON_SECURITY_HASH_KWARGS).hexdigest()  # CodeQL [SM02167] test checksum, not cryptographic; DevSkim: ignore DS126858
 
         # Write file
         with bf.BlobFile(test_file, "wb") as f:
