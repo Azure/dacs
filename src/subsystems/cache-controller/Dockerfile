@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Build the manager binary
-FROM mcr.microsoft.com/oss/go/microsoft/golang:1.26@sha256:e54d93f16133d1d4faafd0ab86d077de8b0493d90e3bf0162ae082e6fc688128 AS builder
+FROM mcr.microsoft.com/oss/go/microsoft/golang:1.26@sha256:737a087b06020b14076f26436ad0a4677a3f87714606b02a9745f35bf59f1f8a AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
