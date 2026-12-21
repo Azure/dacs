@@ -163,6 +163,19 @@ PrefixLookupResult FlatMapIndex::PrefixLookup(const std::string& strBaseParentKe
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+void FlatMapIndex::ForEachEntry(const std::function<void(const LocatorEntry&)>& fn) const
+{
+    for (uint32_t i = 0; i < NUM_LOCATOR_BUCKETS; ++i)
+    {
+        std::lock_guard<std::mutex> lock(m_vMutexes[i]);
+        for (const auto& item : m_vEntries[i])
+        {
+            fn(item.second);
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 uint32_t FlatMapIndex::GetBucketIndex(const std::string& strKey) const
 {
     return static_cast<uint32_t>(std::hash<std::string>{}(strKey) % NUM_LOCATOR_BUCKETS);

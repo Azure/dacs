@@ -90,6 +90,10 @@ class ILocatorIndex
                                             std::span<const std::string> vStorageKeys,
                                             uint64_t nNowMs) const = 0;
 
+    // Call fn for every entry, one bucket at a time under that bucket's lock. The order is
+    // unspecified, and fn must not call back into the index.
+    virtual void ForEachEntry(const std::function<void(const LocatorEntry&)>& fn) const = 0;
+
     // Gauges count stored entries and slots, including replicas awaiting expiry cleanup.
     virtual size_t GetEntryCount() const { return m_nEntryCount.load(std::memory_order_relaxed); }
     virtual size_t GetReplicaCount() const { return m_nReplicaCount.load(std::memory_order_relaxed); }

@@ -58,6 +58,7 @@ class FlatRadixIndex final : public ILocatorIndex
     PrefixLookupResult PrefixLookup(const std::string& strBaseParentKey,
                                     std::span<const std::string> vStorageKeys,
                                     uint64_t nNowMs) const override;
+    void ForEachEntry(const std::function<void(const LocatorEntry&)>& fn) const override;
 
   private:
     uint32_t GetBucketIndex(const std::string& strKey) const;
