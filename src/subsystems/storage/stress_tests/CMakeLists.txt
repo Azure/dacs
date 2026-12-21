@@ -64,7 +64,7 @@ add_executable(DeleteClient
     DeleteClient.cpp)
 
 # Need the protobuf files to be created before we can build this executable
-add_dependencies(DeleteClient StorageCommon StorageLibcDlsymWrapper ClientConnections CacheProto CacheServer)
+add_dependencies(DeleteClient StorageCommon StorageLibcDlsymWrapper ClientConnections CacheProto)
 
 target_include_directories(DeleteClient PRIVATE
     ${CMAKE_SOURCE_DIR}/src/subsystems/storage/cache_server/operations
@@ -88,6 +88,10 @@ add_custom_command(
 # ---------------------------------------------------------------------------------------------------------------------#
 # Perf Client
 # ---------------------------------------------------------------------------------------------------------------------#
+if(NOT TARGET CacheClientLib)
+    return()
+endif()
+
 find_package(Boost COMPONENTS program_options system REQUIRED)
 include_directories(${Boost_INCLUDE_DIRS})
 
@@ -124,8 +128,9 @@ add_custom_command(
 # ---------------------------------------------------------------------------------------------------------------------#
 # Storage Interceptor Client
 # ---------------------------------------------------------------------------------------------------------------------#
-find_package(Boost COMPONENTS program_options system REQUIRED)
-include_directories(${Boost_INCLUDE_DIRS})
+if(NOT TARGET StorageIntercept)
+    return()
+endif()
 
 add_executable(StorageInterceptorClient
     storage_interceptor_client/storage_interceptor_client_test.cpp)
