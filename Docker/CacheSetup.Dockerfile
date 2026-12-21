@@ -14,7 +14,9 @@
 
 FROM mcr.microsoft.com/azurelinux/base/core:3.0@sha256:3d80808f5246bec33b0ba1c13c11ae5639fb322520b4781a8ca8e061e3817cf9
 
-RUN tdnf install -y \
+# Upgrade first to pick up Azure Linux security fixes published after the base image.
+RUN tdnf upgrade -y \
+    && tdnf install -y \
         e2fsprogs \
         mdadm \
         util-linux \
