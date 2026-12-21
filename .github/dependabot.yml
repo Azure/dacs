@@ -42,6 +42,10 @@ updates:
     directory: /
     schedule:
       interval: "daily"
+    # Version updates only cover direct requirements by default; include
+    # "// indirect" requirements so transitive Go modules stay current too.
+    allow:
+      - dependency-type: "all"
     groups:
       go-dependencies:
         patterns:
