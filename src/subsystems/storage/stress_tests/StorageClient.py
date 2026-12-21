@@ -17,6 +17,11 @@ import multiprocessing as mp
 import time
 import os
 import hashlib
+import sys
+
+# usedforsecurity=False (Python 3.9+) keeps MD5 sharding working under FIPS.
+_NON_SECURITY_HASH_KWARGS = {"usedforsecurity": False} if sys.version_info >= (3, 9) else {}
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Storage client for stress tests')
@@ -32,7 +37,7 @@ def parse_args():
     return args
 
 def get_deterministic_hash(s: str):
-    hashNum = int(hashlib.md5(s.encode()).hexdigest(), 16) # CodeQL [SM02167] stress test client not used in production 
+    hashNum = int(hashlib.md5(s.encode(), **_NON_SECURITY_HASH_KWARGS).hexdigest(), 16)  # CodeQL [SM02167] non-cryptographic hash for deterministic work sharding; DevSkim: ignore DS126858
     return hashNum
 
 def worker_function(work_unit, args):

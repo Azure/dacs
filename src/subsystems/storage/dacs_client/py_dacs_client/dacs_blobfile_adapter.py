@@ -26,6 +26,7 @@ import logging
 import os
 import shutil
 import stat as stat_module
+import sys
 import tempfile
 import threading
 from collections import namedtuple
@@ -670,6 +671,16 @@ class DACSBlobfileAdapter:
 # chunks here to reduce Python-level overhead while keeping memory usage bounded.
 COPY_CHUNK_SIZE = 256 * 1024 * 1024
 
+# MD5 is only used as a non-cryptographic checksum for blobfile's return_md5 API.
+# usedforsecurity=False (Python 3.9+) lets it run when OpenSSL enforces FIPS.
+_NON_SECURITY_HASH_KWARGS = {"usedforsecurity": False} if sys.version_info >= (3, 9) else {}
+
+
+def _new_checksum_hasher(data: bytes = b""):
+    """Return the hasher used for non-cryptographic copy() checksums."""
+    return hashlib.md5(data, **_NON_SECURITY_HASH_KWARGS)  # CodeQL [SM02167] non-cryptographic checksum for blobfile return_md5 compatibility; DevSkim: ignore DS126858
+
+
 def copy(src: str, dst: str, overwrite: bool = False, return_md5: bool = False,
          executor: Optional[concurrent.futures.Executor] = None) -> Optional[str]:
     """
@@ -689,6 +700,8 @@ def copy(src: str, dst: str, overwrite: bool = False, return_md5: bool = False,
                   If True, overwrites existing destination file.
                   For remote destinations, requires consistent mode.
         return_md5: If True, computes and returns MD5 hash of copied data.
+                    This checksum is for blobfile compatibility and is not
+                    cryptographic; do not use it to detect tampering.
 
     Returns:
         MD5 hash string if return_md5=True, otherwise None.
@@ -841,7 +854,7 @@ def _copy_local_to_remote(src: str, dst: str, return_md5: bool) -> Optional[str]
 
     md5_hash = None
     if return_md5:
-        md5_hash = hashlib.md5(data).hexdigest()
+        md5_hash = _new_checksum_hasher(data).hexdigest()  # DevSkim: ignore DS126858
 
     with DACSBlobfileAdapter(dst, "wb") as dst_adapter:
         dst_adapter.write(data=data)
@@ -857,7 +870,7 @@ def _copy_remote_to_local(src: str, dst: str, return_md5: bool, overwrite: bool 
     - Writes chunks to the local file in order as they complete
     - Handles errors by canceling pending operations and cleaning up buffers
     """
-    md5_hash = hashlib.md5() if return_md5 else None
+    md5_hash = _new_checksum_hasher() if return_md5 else None  # DevSkim: ignore DS126858
 
     # Get source file size for chunked reading
     client = _ClientManager.get_instance()
@@ -924,7 +937,7 @@ async def _copy_remote_chunks_to_local_parallel(src: str, tmp_dst: str, src_size
 
 def _compute_file_md5(path: str) -> str:
     """Compute MD5 hash of a local file."""
-    md5_hash = hashlib.md5()
+    md5_hash = _new_checksum_hasher()  # DevSkim: ignore DS126858
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(COPY_CHUNK_SIZE), b""):
             md5_hash.update(chunk)

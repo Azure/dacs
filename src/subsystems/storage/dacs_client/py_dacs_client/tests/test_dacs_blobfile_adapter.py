@@ -2057,7 +2057,8 @@ class TestCopy:
         import hashlib
 
         test_content = "Content for MD5 test"
-        expected_md5 = hashlib.md5(test_content.encode()).hexdigest()
+        hash_kwargs = {"usedforsecurity": False} if sys.version_info >= (3, 9) else {}
+        expected_md5 = hashlib.md5(test_content.encode(), **hash_kwargs).hexdigest()  # CodeQL [SM02167] test checksum, not cryptographic; DevSkim: ignore DS126858
 
         # Create local source
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as tmp:
