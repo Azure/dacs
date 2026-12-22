@@ -104,6 +104,7 @@ class IBManager
         bool m_ibEnabled;
 
         const uint32_t m_receiveBufferCount;
+        uint32_t m_highPriorityQueueLimit = 0;
 
         // Data structure to manage the IB device on this node
         IbDevice m_ibDevice;
@@ -112,6 +113,7 @@ class IBManager
         IBRequestTracker m_requestTracker;
 
         // Ready Queue of IB work completions received from remote clients
+        std::queue<QueuedRequest>                                           m_ibHighPriorityRequestQueue;
         std::queue<QueuedRequest>                                           m_ibRequestQueue;
         std::mutex                                                          m_mutexIBRequestQ;
         std::condition_variable                                             m_cvQueue;

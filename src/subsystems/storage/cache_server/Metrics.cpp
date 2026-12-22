@@ -71,6 +71,11 @@ void Metrics::Init()
                             "Successful upload response transfer latency: TCP Send duration, IB SEND post to completion.",
                             defaultLabels);
 
+    STORAGE_METRIC_REGISTER("cache_server_ib_request_counter",
+        "Number of IB requests enqueued in the normal queue.", defaultLabels);
+    STORAGE_METRIC_REGISTER("cache_server_ib_high_priority_request_counter",
+        "Number of IB requests enqueued in the high-priority queue.", defaultLabels);
+    
     MetricsStore::s_instance.m_pActiveConnectionsGauge = &prometheus::BuildGauge()
             .Name("cache_server_active_connections")
             .Help("Number of active connections.")
