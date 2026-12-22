@@ -144,9 +144,10 @@ bool DownloadFile(IConnection& clientConnection, const DownloadRequest& download
                 downloadRequest, destFilename, downloadRequest.filename(), errno, strerror(errno));
             if (errno == ENOENT)
             {
-                // Local file not present, cache state is not consistent with filesystem, reset the cache entry
-                LOG_WARN_REQID("Resetting cache for file: {}", downloadRequest, downloadRequest.filename());
-                CacheManager::GetInstance().ResetCacheInfo(downloadRequest.filename(), downloadFileSize);
+                // Local file not present, cache state is not consistent with filesystem, remove the cache entry.
+                // The entry may already have been evicted, or replaced by a new upload, since it was looked up.
+                LOG_WARN_REQID("Removing cache entry for file: {}", downloadRequest, downloadRequest.filename());
+                CacheManager::GetInstance().RemoveCompletedCacheInfo(downloadRequest.filename());
             }
             eResponseCode = ResponseCode::INTERNAL_ERROR;
             nFileSize = 0;
