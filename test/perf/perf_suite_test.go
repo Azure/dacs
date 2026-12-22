@@ -53,10 +53,7 @@ var (
 	// k8sClient is the controller-runtime client for interacting with the cluster.
 	k8sClient client.Client
 
-	// cacheName is the cache name for the current deployment, detected at
-	// suite startup. When the new controller is present the cache is named
-	// after the Cache CR (e.g. "cache-sample"); otherwise it falls back to
-	// the legacy "cacheserver" name.
+	// cacheName is the name of the Cache resource, detected at suite startup.
 	cacheName string
 
 	// defaultKubeConfigPath is the default path to the kubeconfig file.
