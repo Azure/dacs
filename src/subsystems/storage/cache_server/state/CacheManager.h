@@ -48,7 +48,9 @@ class CacheManager
     FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyRemovesEntriesMissingOnDisk);
     FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyIgnoresEntriesNotInIndex);
     FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileReleasesEntrySize);
-    FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileKeepsNewUpload);
+    FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileRepliesNotFound);
+    FRIEND_TEST(CacheManagerTest, DownloadOfUnopenableCacheFileRepliesInternalError);
+    FRIEND_TEST(CacheManagerTest, DownloadOfCachedFileSendsResponseThenFile);
     FRIEND_TEST(CacheManagerTest, RemoveCompletedCacheInfoIgnoresMissingAndStartedEntries);
     FRIEND_TEST(CacheManagerTest, RemoveCompletedCacheInfoKeepsEntryWithCacheFile);
 

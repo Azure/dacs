@@ -128,29 +128,52 @@ bool DownloadFile(IConnection& clientConnection, const DownloadRequest& download
 
     if (cacheInfo.m_status == CacheManager::CacheStatus::COMPLETED && downloadFileSize > 0) 
     {
-        if (!SendMessageToRemote(clientConnection, downloadResponse, requestid))
-        {
-            LOG_WARN_REQID("Error sending response to client for file: {}", downloadRequest, downloadRequest.filename());
-            eResponseCode = ResponseCode::NETWORK_ERROR;
-            nFileSize = 0;
-            return false;
-        }
-
+        // Open the cache file before sending the SUCCESS response, so that if it can't be opened the client
+        // gets a complete response instead of a SUCCESS response followed by a closed connection.
         string destFilename = GetCachePath(downloadRequest.filename());
         int fileFD = open(destFilename.c_str(), O_RDONLY, 0);
         if (fileFD < 0)
         {
+            const int openErrno = errno;
             LOG_WARN_REQID("Error opening local file: {}, filename: {}, errno: {}:{}",
-                downloadRequest, destFilename, downloadRequest.filename(), errno, strerror(errno));
-            if (errno == ENOENT)
+                downloadRequest, destFilename, downloadRequest.filename(), openErrno, strerror(openErrno));
+
+            DownloadResponse errorResponse;
+            errorResponse.set_requestid(requestid);
+            if (openErrno == ENOENT)
             {
                 // Local file not present, cache state is not consistent with filesystem, remove the cache entry.
                 // The entry may already have been evicted, or replaced by a new upload, since it was looked up.
                 LOG_WARN_REQID("Removing cache entry for file: {}", downloadRequest, downloadRequest.filename());
                 CacheManager::GetInstance().RemoveCompletedCacheInfo(downloadRequest.filename());
+                SET_RESULT(errorResponse, eResponseCode, DownloadResponse::NOT_FOUND);
             }
-            eResponseCode = ResponseCode::INTERNAL_ERROR;
+            else
+            {
+                SET_RESULT(errorResponse, eResponseCode, DownloadResponse::INTERNAL_ERROR);
+            }
+
             nFileSize = 0;
+            if (!SendMessageToRemoteFinal(clientConnection, errorResponse, requestid))
+            {
+                LOG_WARN_REQID("Error sending response to client for file: {}",
+                    downloadRequest, downloadRequest.filename());
+                eResponseCode = ResponseCode::NETWORK_ERROR;
+                return false;
+            }
+            return true;
+        }
+
+        if (!SendMessageToRemote(clientConnection, downloadResponse, requestid))
+        {
+            LOG_WARN_REQID("Error sending response to client for file: {}", downloadRequest, downloadRequest.filename());
+            eResponseCode = ResponseCode::NETWORK_ERROR;
+            nFileSize = 0;
+            if (close(fileFD) < 0)
+            {
+                LOG_WARN_REQID("Error closing local file: {}, filename: {}, errno: {}:{}",
+                    downloadRequest, destFilename, downloadRequest.filename(), errno, strerror(errno));
+            }
             return false;
         }
 

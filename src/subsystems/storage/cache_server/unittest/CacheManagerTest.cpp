@@ -20,6 +20,7 @@
 #include "CacheManager.h"
 #include "DownloadRequest.h"
 #include "MockConnection.h"
+#include "ConnectionUtils.h"
 #include "Constants.h"
 #include "Utils.h"
 #include "Logger.h"
@@ -754,42 +755,55 @@ TEST_F(CacheManagerTest, ScanForSnapshotConsistencyIgnoresEntriesNotInIndex)
 //---------------------------------------------------------------------------------------------------------------------
 namespace
 {
-    // Simulates the cache entry being evicted, and a new upload of the same file starting, after the
-    // download looked the entry up but before it opened the cache file. The download sends the
-    // response header in between, so this happens on the first write to the connection.
-    class EvictOnFirstWriteConnection : public MockConnection
+    // Records what a download writes to the connection
+    class RecordingConnection : public MockConnection
     {
     public:
-        EvictOnFirstWriteConnection(const std::string& fileName, uint64_t fileSize)
-            : m_fileName(fileName), m_fileSize(fileSize)
-        {
-        }
-
         int Write(char* buffer, int size) override
         {
-            if (!m_evicted)
-            {
-                m_evicted = true;
-                // Eviction removes the entry and releases its size
-                CacheManager::GetInstance().ResetCacheInfo(m_fileName, m_fileSize);
-                // A new upload of the same file reserves space
-                CacheManager::GetInstance().InitCacheInfo(m_fileName, true /* ignore lock */, m_fileSize);
-            }
-            return MockConnection::Write(buffer, size);
+            m_writes.emplace_back(buffer, static_cast<size_t>(size));
+            return size;
         }
 
-    private:
-        std::string m_fileName;
-        uint64_t m_fileSize;
-        bool m_evicted = false;
+        int WriteFinal(char* buffer, int size) override
+        {
+            m_finalWrites.emplace_back(buffer, static_cast<size_t>(size));
+            return size;
+        }
+
+        bool Sendfile(int, uint64_t offset, uint64_t length) override
+        {
+            m_sendfiles.emplace_back(offset, length);
+            return true;
+        }
+
+        std::vector<std::string> m_writes;
+        std::vector<std::string> m_finalWrites;
+        std::vector<std::pair<uint64_t, uint64_t>> m_sendfiles;
     };
 
-    cache::DownloadRequest MakeDownloadRequest(const std::string& fileName, uint64_t offset, uint64_t length)
+    // Parses a length-prefixed DownloadResponse written by the server
+    cache::DownloadResponse ParseDownloadResponse(std::string message)
+    {
+        cache::DownloadResponse response;
+        if (message.size() < static_cast<size_t>(REQUEST_METADATA_SIZE))
+        {
+            ADD_FAILURE() << "response too short: " << message.size();
+            return response;
+        }
+        EXPECT_EQ(ConvertBytesToInt(message.data(), REQUEST_METADATA_SIZE), message.size() - REQUEST_METADATA_SIZE);
+        EXPECT_TRUE(response.ParseFromString(message.substr(REQUEST_METADATA_SIZE)));
+        return response;
+    }
+
+    cache::DownloadRequest MakeDownloadRequest(
+        const std::string& fileName, uint64_t offset, uint64_t length, bool enableLock = false)
     {
         cache::DownloadRequest request;
         request.set_filename(fileName);
         request.set_offset(offset);
         request.set_length(length);
+        request.set_enablelock(enableLock);
         return request;
     }
 } // namespace
@@ -813,18 +827,17 @@ TEST_F(CacheManagerTest, DownloadOfMissingCacheFileReleasesEntrySize)
     MockConnection connection;
     ResponseCode responseCode = ResponseCode::NOT_SET;
     std::size_t downloadedSize = 0;
-    ASSERT_FALSE(DownloadFile(connection, MakeDownloadRequest(fileName, 0, 1024 * 1024), responseCode, downloadedSize));
-    ASSERT_EQ(responseCode, ResponseCode::INTERNAL_ERROR);
+    ASSERT_TRUE(DownloadFile(connection, MakeDownloadRequest(fileName, 0, 1024 * 1024), responseCode, downloadedSize));
+    ASSERT_EQ(responseCode, ResponseCode::INVALID_TRANSITION);
 
     // The entry is removed and its full size is released, not just the requested length
     ValidateCacheEntryNotExists(fileName);
     ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 0ULL);
 }
 //---------------------------------------------------------------------------------------------------------------------
-TEST_F(CacheManagerTest, DownloadOfMissingCacheFileKeepsNewUpload)
+TEST_F(CacheManagerTest, DownloadOfMissingCacheFileRepliesNotFound)
 {
     CacheManager& cacheManager = CacheManager::GetInstance();
-    const std::string fileName = "/test/downloadMissingCacheFile/evicted";
     const uint64_t fileSize = 4 * 1024 * 1024;
 
     // Hold the eviction thread mutex for the whole test so eviction cannot change the index
@@ -832,19 +845,111 @@ TEST_F(CacheManagerTest, DownloadOfMissingCacheFileKeepsNewUpload)
     RESET_CACHE_MANAGER();
     ResetCacheFolder();
 
-    AddCacheEntry(fileName, fileSize, 0, "");
-    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), fileSize);
+    for (bool enableLock : {false, true})
+    {
+        SCOPED_TRACE(enableLock ? "with lock" : "without lock");
+        const std::string fileName =
+            std::string("/test/downloadMissingCacheFile/notFound/") + (enableLock ? "lock" : "noLock");
 
-    // The entry is evicted, and a new upload starts, before the download opens the cache file
-    EvictOnFirstWriteConnection connection(fileName, fileSize);
+        // A completed cache entry whose cache file is missing on disk
+        AddCacheEntry(fileName, fileSize, 0, "");
+
+        RecordingConnection connection;
+        ResponseCode responseCode = ResponseCode::NOT_SET;
+        std::size_t downloadedSize = 1;
+        cache::DownloadRequest request = MakeDownloadRequest(fileName, 0, 0, enableLock);
+        request.set_requestid("missing-cache-file");
+
+        // The client gets a complete response, so the connection can be reused
+        ASSERT_TRUE(DownloadFile(connection, request, responseCode, downloadedSize));
+        ASSERT_EQ(responseCode, ResponseCode::INVALID_TRANSITION);
+        ASSERT_EQ(downloadedSize, 0U);
+
+        // A single final NOT_FOUND response, without a SUCCESS response before it or file data after it
+        ASSERT_TRUE(connection.m_writes.empty());
+        ASSERT_TRUE(connection.m_sendfiles.empty());
+        ASSERT_EQ(connection.m_finalWrites.size(), 1U);
+        const cache::DownloadResponse response = ParseDownloadResponse(connection.m_finalWrites[0]);
+        ASSERT_EQ(response.result(), cache::DownloadResponse::NOT_FOUND);
+        ASSERT_EQ(response.filesize(), 0U);
+        ASSERT_EQ(response.requestid(), "missing-cache-file");
+
+        ValidateCacheEntryNotExists(fileName);
+    }
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 0ULL);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, DownloadOfUnopenableCacheFileRepliesInternalError)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string fileName = "/test/downloadUnopenableCacheFile";
+    const uint64_t fileSize = 4096;
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    AddCacheEntry(fileName, fileSize, 0, "");
+
+    // A symlink to itself makes open() fail with ELOOP rather than ENOENT, even as root
+    const std::string cachePath = GetCachePath(fileName);
+    ASSERT_EQ(symlink(cachePath.c_str(), cachePath.c_str()), 0);
+
+    RecordingConnection connection;
     ResponseCode responseCode = ResponseCode::NOT_SET;
     std::size_t downloadedSize = 0;
-    ASSERT_FALSE(DownloadFile(connection, MakeDownloadRequest(fileName, 0, 1024 * 1024), responseCode, downloadedSize));
+    ASSERT_TRUE(DownloadFile(connection, MakeDownloadRequest(fileName, 0, 0), responseCode, downloadedSize));
     ASSERT_EQ(responseCode, ResponseCode::INTERNAL_ERROR);
 
-    // The download must neither release the evicted entry's size again nor remove the new upload
-    ASSERT_EQ(cacheManager.GetCacheInfo(fileName).m_status, CacheManager::CacheStatus::STARTED);
+    ASSERT_TRUE(connection.m_writes.empty());
+    ASSERT_TRUE(connection.m_sendfiles.empty());
+    ASSERT_EQ(connection.m_finalWrites.size(), 1U);
+    const cache::DownloadResponse response = ParseDownloadResponse(connection.m_finalWrites[0]);
+    ASSERT_EQ(response.result(), cache::DownloadResponse::INTERNAL_ERROR);
+    ASSERT_EQ(response.filesize(), 0U);
+
+    // Only a missing cache file removes the entry
+    ValidateCacheEntry(fileName, fileSize, 0, "");
     ASSERT_EQ(cacheManager.m_totalCachedSize.load(), fileSize);
+
+    unlink(cachePath.c_str());
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, DownloadOfCachedFileSendsResponseThenFile)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string fileName = "/test/downloadCachedFile";
+    const uint64_t fileSize = 4096;
+    const uint64_t offset = 1024;
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    AddCacheEntry(fileName, fileSize, 0, "");
+    {
+        std::ofstream cacheFile(GetCachePath(fileName), std::ios::binary);
+        cacheFile << std::string(fileSize, 'x');
+        ASSERT_TRUE(cacheFile.good());
+    }
+
+    RecordingConnection connection;
+    ResponseCode responseCode = ResponseCode::NOT_SET;
+    std::size_t downloadedSize = 0;
+    ASSERT_TRUE(DownloadFile(connection, MakeDownloadRequest(fileName, offset, 0), responseCode, downloadedSize));
+    ASSERT_EQ(responseCode, ResponseCode::SUCCESS);
+    ASSERT_EQ(downloadedSize, fileSize - offset);
+
+    // The SUCCESS response, then the file data from the requested offset
+    ASSERT_TRUE(connection.m_finalWrites.empty());
+    ASSERT_EQ(connection.m_writes.size(), 1U);
+    const cache::DownloadResponse response = ParseDownloadResponse(connection.m_writes[0]);
+    ASSERT_EQ(response.result(), cache::DownloadResponse::SUCCESS);
+    ASSERT_EQ(response.filesize(), fileSize - offset);
+    ASSERT_EQ(connection.m_sendfiles.size(), 1U);
+    ASSERT_EQ(connection.m_sendfiles[0], std::make_pair(offset, fileSize - offset));
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(CacheManagerTest, RemoveCompletedCacheInfoIgnoresMissingAndStartedEntries)
