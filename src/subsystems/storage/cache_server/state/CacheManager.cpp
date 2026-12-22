@@ -17,9 +17,13 @@
 #include "Utils.h"
 #include "ConfigUtils.h"
 #include "Logger.h"
+#include <cerrno>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <fcntl.h>
 #include <sstream>
 #include <iomanip>
 #include <ctime>
@@ -34,6 +38,7 @@ CacheManager::CacheManager()
   m_totalCachedSize(0),
   m_vCacheInfoMap(NUM_MAPS),
   m_vCacheInfoMapMutex(NUM_MAPS),
+  m_vCacheCommitMutex(NUM_MAPS),
   m_vCacheTTLMap(NUM_MAPS),
   m_ttlWindowSizeSeconds(DefaultCacheTTLWindowSizeSeconds),
   m_bEvictionEnabled(false),
@@ -219,7 +224,73 @@ bool CacheManager::ResetCacheInfo(const std::string& fileName, uint64_t fileSize
     return true;
 }
 //---------------------------------------------------------------------------------------------------------------------
-bool CacheManager::UpdateCacheInfo(const std::string& fileName, uint64_t fileSize, 
+void CacheManager::AbortCacheUpload(const std::string& fileName, uint64_t fileSize)
+{
+    m_totalCachedSize.fetch_sub(fileSize);
+
+    auto index = GetHashBucket(fileName);
+    lock_guard cacheLock(m_vCacheInfoMapMutex[index]);
+    auto iter = m_vCacheInfoMap[index].find(fileName);
+    if (iter != m_vCacheInfoMap[index].end() && iter->second.m_status != CacheStatus::COMPLETED)
+    {
+        m_vCacheInfoMap[index].erase(iter);
+    }
+    else if (iter != m_vCacheInfoMap[index].end())
+    {
+        LOG_INFO("Skipping cache entry removal for aborted upload '{}': another upload already completed; released {} bytes of upload reservation",
+            fileName, fileSize);
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
+CacheManager::CommitResult CacheManager::CommitCacheFile(const std::string& fileName,
+    const std::string& tempFilePath, uint64_t fileSize,
+    const ::google::protobuf::Map<std::string, std::string>& metadata, uint32_t cacheExpirySeconds,
+    const string& groupId)
+{
+    auto index = GetHashBucket(fileName);
+    lock_guard commitLock(m_vCacheCommitMutex[index]);
+
+    {
+        lock_guard cacheLock(m_vCacheInfoMapMutex[index]);
+        auto iter = m_vCacheInfoMap[index].find(fileName);
+        if (iter != m_vCacheInfoMap[index].end() && iter->second.m_status == CacheStatus::COMPLETED)
+        {
+            m_totalCachedSize.fetch_sub(fileSize);
+            iter->second.m_accessTimestamp = time(NULL);
+            return CommitResult::FILE_EXISTS;
+        }
+    }
+
+    if (!tempFilePath.empty())
+    {
+        const string destFilePath = GetCachePath(fileName);
+        const int renameResult = renameat2(
+            AT_FDCWD, tempFilePath.c_str(), AT_FDCWD, destFilePath.c_str(), RENAME_NOREPLACE);
+        if (renameResult != 0)
+        {
+            const int renameError = errno;
+            LOG_WARN("renameat2(RENAME_NOREPLACE) failed: key='{}', source='{}', destination='{}', return={}, errno={}:{}",
+                fileName, tempFilePath, destFilePath, renameResult, renameError, strerror(renameError));
+            if (renameError == EEXIST)
+            {
+                // The FILE_EXISTS response path does not perform abort cleanup.
+                AbortCacheUpload(fileName, fileSize);
+            }
+            // Preserve the syscall error across logging and cleanup.
+            errno = renameError;
+            return renameError == EEXIST ? CommitResult::FILE_EXISTS : CommitResult::FILE_ERROR;
+        }
+    }
+
+    if (!UpdateCacheInfoInternal(fileName, fileSize, metadata, cacheExpirySeconds, groupId))
+    {
+        return CommitResult::FILE_EXISTS;
+    }
+
+    return CommitResult::SUCCESS;
+}
+//---------------------------------------------------------------------------------------------------------------------
+bool CacheManager::UpdateCacheInfoInternal(const std::string& fileName, uint64_t fileSize,
     const ::google::protobuf::Map<std::string, std::string>& metadata, uint32_t cacheExpirySeconds,
     const string& groupId)
 {

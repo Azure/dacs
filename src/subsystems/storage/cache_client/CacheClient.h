@@ -201,8 +201,9 @@ CacheClientStatus Initialize(
  * 
  * @returns CacheClientStatus indicating the status of the upload operation
  * 1. SUCCESS -- The data and metadata was successfully uploaded to the cache server
- * 2. KEY_EXISTS -- The key strCacheKey already exists in the cache server. The data and metadata was not uploaded to
- *    the cache server
+ * 2. KEY_EXISTS -- The key strCacheKey is already cached or its destination file already exists.
+ *    This attempt did not upload its data and metadata. Completed cache metadata is not guaranteed;
+ *    the existing destination may be awaiting cleanup.
  * 3. INVALID_ARGUMENT -- If the input parameters are invalid or out of range, e.g., nLength > 134217728 (128MB)
  * 4. INTERNAL_ERROR -- The data and metadata could not be uploaded to the cache server due to an internal error
 */
