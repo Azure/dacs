@@ -234,6 +234,15 @@ jobs:
       - name: Run unit tests with coverage (native + Go + Rust)
         run: make test-native test-go test-rust-client
 
+      # CacheClientLibTests skip their server-backed cases unless a CacheServer
+      # is running. This starts a local CacheServer and an OpenTelemetry
+      # Collector in the build container, runs those cases against them, and
+      # checks the client upload/download metrics arrive. The regular build
+      # tree is not restored, so use the coverage build from the step above
+      # (bin/coverage/<type>/<arch>).
+      - name: Run cache client tests against a local CacheServer
+        run: ./bldenv.sh /bin/bash "./src/subsystems/storage/storage_intercept/integration_tests/run_cache_client_tests.sh coverage/${BUILD_TYPE}"
+
       - name: Save coverage ccache
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

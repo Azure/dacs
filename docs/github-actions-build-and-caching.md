@@ -237,6 +237,8 @@ Downstream jobs consume artifacts from the build matrix:
 
 - Unit tests restore the native-build image and compile a separate
   coverage-instrumented native tree (see [Unit-test coverage](#unit-test-coverage)).
+  They also start a local CacheServer from that tree so the server-backed
+  `CacheClientLibTests` cases run instead of skipping.
 - The combined Python and Rust package job restores each architecture's build
   outputs once and emits both package artifacts.
 - Image scans pass one component Docker archive directly to Trivy without
