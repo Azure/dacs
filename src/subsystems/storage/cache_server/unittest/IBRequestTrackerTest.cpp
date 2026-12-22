@@ -224,10 +224,11 @@ class IBRequestTrackerTest : public ::testing::Test
                                     store.m_vecDownloadRequestSizeHistogram[t],
                                     store.m_vecUploadRequestSizeHistogram[t],
                                     store.m_vecQueuingDuration[t],
-                                    store.m_vecTransferDuration[t],
+                                    store.m_vecDownloadTransferDuration[t],
                                     store.m_vecDiskReadDuration[t],
                                     store.m_vecUploadQueuingDuration[t],
-                                    store.m_vecDiskWriteDuration[t]})
+                                    store.m_vecDiskWriteDuration[t],
+                                    store.m_vecUploadTransferDuration[t]})
             {
                 if (histogram)
                 {
@@ -269,10 +270,11 @@ TEST_F(IBRequestTrackerTest, CompletionBeforeWorkerReturnEmitsFractionalTimings)
     ExpectDelta(Latency(Transport::Ib), before[0].second, 1, 6.875);
     ExpectDelta(store.m_vecDownloadRequestSizeHistogram[t], before[1].second, 1, 8192);
     ExpectDelta(store.m_vecQueuingDuration[t], before[3].second, 1, 4.115);
-    ExpectDelta(store.m_vecTransferDuration[t], before[4].second, 1, 2.25);
+    ExpectDelta(store.m_vecDownloadTransferDuration[t], before[4].second, 1, 2.25);
     ExpectDelta(store.m_vecDiskReadDuration[t], before[5].second, 1, 0.25);
     ExpectDelta(store.m_vecUploadQueuingDuration[t], before[6].second, 0, 0);
     ExpectDelta(store.m_vecDiskWriteDuration[t], before[7].second, 0, 0);
+    ExpectDelta(store.m_vecUploadTransferDuration[t], before[8].second, 0, 0);
 
     const auto afterCompletion = SuccessfulSamples(Transport::Ib, Request::kDownloadrequest);
     m_tracker.RecordRequestProcessingCompletion(state, true);
@@ -401,7 +403,7 @@ TEST_F(IBRequestTrackerTest, RepeatedSendStartAndDuplicateCompletionDoNotReplace
     EXPECT_DOUBLE_EQ(counter->Value(), count + 1);
     ExpectDelta(MetricsStore::s_instance.m_vecDownloadRequestSizeHistogram[static_cast<size_t>(Transport::Ib)],
                 before[1].second, 1, 64);
-    ExpectDelta(MetricsStore::s_instance.m_vecTransferDuration[static_cast<size_t>(Transport::Ib)],
+    ExpectDelta(MetricsStore::s_instance.m_vecDownloadTransferDuration[static_cast<size_t>(Transport::Ib)],
                 before[4].second, 1, 1);
 }
 //---------------------------------------------------------------------------------------------------------------------
@@ -453,6 +455,8 @@ TEST_F(IBRequestTrackerTest, SuccessfulUploadPublishesFractionalQueueLatencyWith
                 before[2].second, 1, 4096);
     ExpectDelta(MetricsStore::s_instance.m_vecUploadQueuingDuration[static_cast<size_t>(Transport::Ib)],
                 before[6].second, 1, 4.115);
+    ExpectDelta(MetricsStore::s_instance.m_vecUploadTransferDuration[static_cast<size_t>(Transport::Ib)],
+                before[8].second, 1, 1.0);
     for (std::size_t index : {1u, 3u, 4u, 5u})
     {
         ExpectDelta(before[index].first, before[index].second, 0, 0);
@@ -960,10 +964,49 @@ TEST_F(IBRequestTrackerTest, GenericObserverRecordsTcpTotalAndTransferWithoutIbP
                              {.totalMs = 3.5, .transferMs = 0.5});
     ExpectDelta(Latency(Transport::Tcp), before[0].second, 1, 3.5);
     const auto t = static_cast<size_t>(Transport::Tcp);
-    ExpectDelta(MetricsStore::s_instance.m_vecTransferDuration[t], before[3].second, 1, 0.5);
+    ExpectDelta(MetricsStore::s_instance.m_vecDownloadTransferDuration[t], before[3].second, 1, 0.5);
     EXPECT_EQ(MetricsStore::s_instance.m_vecQueuingDuration[t], nullptr);
     EXPECT_EQ(MetricsStore::s_instance.m_vecDiskReadDuration[t], nullptr);
     EXPECT_EQ(MetricsStore::s_instance.m_vecUploadQueuingDuration[t], nullptr);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(IBRequestTrackerTest, GenericObserverKeepsTransferHistogramsSeparateByRequestAndTransport)
+{
+    auto& store = MetricsStore::s_instance;
+    std::array<HistogramSample, static_cast<size_t>(Transport::Count)> downloads;
+    std::array<HistogramSample, static_cast<size_t>(Transport::Count)> uploads;
+    for (size_t t = 0; t < downloads.size(); ++t)
+    {
+        ASSERT_NE(store.m_vecDownloadTransferDuration[t], nullptr);
+        ASSERT_NE(store.m_vecUploadTransferDuration[t], nullptr);
+        EXPECT_NE(store.m_vecDownloadTransferDuration[t], store.m_vecUploadTransferDuration[t]);
+        downloads[t] = Sample(store.m_vecDownloadTransferDuration[t]);
+        uploads[t] = Sample(store.m_vecUploadTransferDuration[t]);
+    }
+
+    for (const auto transport : {Transport::Tcp, Transport::Ib})
+    {
+        const auto t = static_cast<size_t>(transport);
+        Metrics::RegisterRequest(
+            transport, Request::kUploadrequest, ResponseCode::SUCCESS, 256, {.transferMs = 0.125});
+        for (size_t other = 0; other < downloads.size(); ++other)
+        {
+            ExpectDelta(store.m_vecDownloadTransferDuration[other], downloads[other], 0, 0);
+            ExpectDelta(store.m_vecUploadTransferDuration[other], uploads[other], other == t ? 1u : 0u,
+                        other == t ? 0.125 : 0.0);
+        }
+        uploads[t] = Sample(store.m_vecUploadTransferDuration[t]);
+
+        Metrics::RegisterRequest(
+            transport, Request::kDownloadrequest, ResponseCode::SUCCESS, 256, {.transferMs = 0.75});
+        for (size_t other = 0; other < downloads.size(); ++other)
+        {
+            ExpectDelta(store.m_vecDownloadTransferDuration[other], downloads[other], other == t ? 1u : 0u,
+                        other == t ? 0.75 : 0.0);
+            ExpectDelta(store.m_vecUploadTransferDuration[other], uploads[other], 0, 0);
+        }
+        downloads[t] = Sample(store.m_vecDownloadTransferDuration[t]);
+    }
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(IBRequestTrackerTest, GenericObserverUsesFinalErrorStatusAndSuppressesAllSuccessSamples)

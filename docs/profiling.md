@@ -98,6 +98,10 @@ and StorageMetrics:
 | `cache_server_successful_download_disk_read_latency_ms` | IB download file-read duration |
 | `cache_server_successful_upload_queuing_latency_ms` | IB upload enqueue-to-dequeue duration |
 | `cache_server_successful_upload_disk_write_latency_ms` | Upload file-write time plus `fsync` when enabled, for TCP and IB, buffered or zero-copy |
+| `cache_server_successful_upload_response_transfer_latency_ms` | TCP response `Send` duration, or IB response SEND post through successful SEND completion |
+
+Upload response and download transfer durations use separate histograms for each
+transport. Upload response transfer time excludes receiving the upload payload.
 
 IB total latency includes queue wait and the gap between dequeue and processing
 start. It begins after receive completion when the request enters the handler
