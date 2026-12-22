@@ -52,8 +52,6 @@ AKS_RESOURCE_PREFIX ?=
 DOCKER_REGISTRY ?= dacstest.azurecr.io
 COMMIT_HASH ?= $(shell git describe --always --dirty)
 BUILD_NUMBER ?= latest
-BASE_REPO ?= $(DOCKER_REGISTRY)
-CACHE_CONTROLLER_IMG ?= $(BASE_REPO)/cache-controller
 CACHE_SETUP_IMG ?= $(DOCKER_REGISTRY)/dacs/cache-setup
 IMAGE_TAG ?= $(BUILD_NUMBER)
 
@@ -167,9 +165,9 @@ LOCAL_CACHE_CONTROLLER_TAG ?= local
 
 # Remote chart settings (ACR)
 DACS_CACHE_CHART_PATH ?= src/subsystems/cache-controller/charts/dacs
-DACS_CACHE_CHART_REPO ?= helmchart/dacs
-DACS_CACHE_CHART_BASE_VERSION ?= $(shell grep '^version:' $(DACS_CACHE_CHART_PATH)/Chart.yaml | awk '{print $$2}')
-DACS_CACHE_CHART_VERSION ?= $(DACS_CACHE_CHART_BASE_VERSION)-$(BUILD_NUMBER)
+DACS_CACHE_CHART_REPO ?= dacs/helmchart/dacs
+# Published chart versions omit the image tag's v prefix and retain SemVer build metadata.
+DACS_CACHE_CHART_VERSION ?= $(patsubst v%,%,$(subst _,+,$(BUILD_NUMBER)))
 DACS_CACHE_NAMESPACE ?= cache-server
 
 # Login to ACR for Helm if the registry is an Azure Container Registry
@@ -223,8 +221,10 @@ define helm_install_dacs_cache_remote
 $(HELM_BIN) upgrade --install dacs oci://$(DOCKER_REGISTRY)/$(DACS_CACHE_CHART_REPO) \
 	--version $(DACS_CACHE_CHART_VERSION) \
 	--namespace $(DACS_CACHE_NAMESPACE) --create-namespace \
-	--set global.registry=$(DOCKER_REGISTRY) \
+	--set-string global.registry= \
+	--set-string manager.image.repository=$(DOCKER_REGISTRY)/dacs/cache-controller \
 	--set manager.image.tag=$(IMAGE_TAG) \
+	--set-string manager.cacheServerImage.repository=$(DOCKER_REGISTRY)/dacs/cache-server \
 	--set manager.cacheServerImage.tag=$(IMAGE_TAG) \
 	--set cacheServerPrereq.enabled=$(CACHE_SERVER_PREREQ_ENABLED) \
 	--set cacheServerPrereq.nvmeRaidSetup.image.repository=$(CACHE_SETUP_IMG) \
