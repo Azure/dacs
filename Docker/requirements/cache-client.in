@@ -4,6 +4,7 @@ azure-storage-blob
 blobfile
 boostedblob
 exceptiongroup
+huggingface_hub
 mpi4py
 pyjwt[crypto]==2.15.1
 pytest
