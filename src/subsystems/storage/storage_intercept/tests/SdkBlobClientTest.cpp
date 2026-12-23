@@ -13,18 +13,19 @@
 // limitations under the License.
 
 // Network-free unit tests for SdkBlobClient's pure helpers: block-id encoding, CRC64
-// checksum-mismatch classification, and container/blob path parsing across mount types.
+// checksum-mismatch classification, retry options, and container/blob path parsing across mount types.
 //---------------------------------------------------------------------------------------------------------------------
-#include "SdkBlobClient.h"
-#include "TestBase.h"
-#include "StorageInterceptConstants.h"
-#include "StorageInterceptConfig.h"
-
-#include <azure/core/base64.hpp>
 #include "gtest/gtest.h"
-
+#include <azure/core/base64.hpp>
+#include <chrono>
+#include <set>
 #include <string>
 #include <vector>
+
+#include "SdkBlobClient.h"
+#include "StorageInterceptConfig.h"
+#include "StorageInterceptConstants.h"
+#include "TestBase.h"
 //---------------------------------------------------------------------------------------------------------------------
 // Friend of SdkBlobClient (see the header). Friendship isn't inherited, so TEST_F bodies reach the
 // privates through these accessors, which are members of this fixture.
@@ -50,6 +51,10 @@ class SdkBlobClientTest : public TestBase
         static Azure::Storage::Blobs::StageBlockOptions CallMakeStageBlockOptions(const SdkBlobClient& client)
         {
             return client.MakeStageBlockOptions();
+        }
+        static Azure::Storage::Blobs::BlobClientOptions CallMakeClientOptions(const SdkBlobClient& client)
+        {
+            return client.MakeClientOptions();
         }
         static bool CallHasRefreshableCredential(const SdkBlobClient& client)
         {
@@ -106,6 +111,50 @@ TEST_F(SdkBlobClientTest, IsChecksumMismatch_OnlyTrueForChecksumMessages)
     EXPECT_FALSE(CallIsChecksumMismatch("AuthenticationFailed"));
     EXPECT_FALSE(CallIsChecksumMismatch("The server is busy."));
     EXPECT_FALSE(CallIsChecksumMismatch(""));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, RetryOptions_IncludeThrottlingAndExistingTransientStatuses)
+{
+    ConfigureStaticAccount();
+    SdkBlobClient client("");
+
+    using Azure::Core::Http::HttpStatusCode;
+    const std::set<HttpStatusCode> expectedStatusCodes{HttpStatusCode::RequestTimeout,
+                                                       HttpStatusCode::TooManyRequests,
+                                                       HttpStatusCode::InternalServerError,
+                                                       HttpStatusCode::BadGateway,
+                                                       HttpStatusCode::ServiceUnavailable,
+                                                       HttpStatusCode::GatewayTimeout,
+                                                       HttpStatusCode::VariantAlsoNegotiates,
+                                                       HttpStatusCode::InsufficientStorage};
+    EXPECT_EQ(CallMakeClientOptions(client).Retry.StatusCodes, expectedStatusCodes);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, RetryOptions_UseConfiguredAttemptsAndDelays)
+{
+    ConfigureStaticAccount();
+    OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryMaxAttempts, "5");
+    OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryBaseDelaySeconds, "2");
+    OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryMaxDelaySeconds, "7");
+    SdkBlobClient client("");
+
+    const auto options = CallMakeClientOptions(client);
+    EXPECT_EQ(options.Retry.MaxRetries, 4);
+    EXPECT_EQ(options.Retry.RetryDelay, std::chrono::seconds(2));
+    EXPECT_EQ(options.Retry.MaxRetryDelay, std::chrono::seconds(7));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, RetryOptions_DisableRetriesForZeroOrOneConfiguredAttempt)
+{
+    ConfigureStaticAccount();
+    for (const std::string attempts : {"0", "1"})
+    {
+        SCOPED_TRACE(attempts);
+        OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryMaxAttempts, attempts);
+        SdkBlobClient client("");
+
+        EXPECT_EQ(CallMakeClientOptions(client).Retry.MaxRetries, 0);
+    }
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(SdkBlobClientTest, UploadChecksum_DefaultsToCrc64)

@@ -235,10 +235,11 @@ Blobs::BlobClientOptions SdkBlobClient::MakeClientOptions() const
     options.Retry.MaxRetryDelay = std::chrono::seconds(cfg.GetBlobRetryMaxDelaySeconds());
 
     // The SDK defaults already retry the standard transient codes (408/500/502/503/504). cpplite
-    // also retried every other 5xx (except 501/505); of those we add only 506/507. The rest
+    // also retried 429 and every other 5xx (except 501/505); of those we add only 429/506/507. The rest
     // (508 LoopDetected / 510 NotExtended / 511 NetworkAuthenticationRequired) are WebDAV / captive-
     // portal codes Azure Storage never returns and that a retry cannot resolve, so we omit them.
     using Azure::Core::Http::HttpStatusCode;
+    options.Retry.StatusCodes.insert(HttpStatusCode::TooManyRequests);       // 429
     options.Retry.StatusCodes.insert(HttpStatusCode::VariantAlsoNegotiates); // 506
     options.Retry.StatusCodes.insert(HttpStatusCode::InsufficientStorage);   // 507
     return options;
