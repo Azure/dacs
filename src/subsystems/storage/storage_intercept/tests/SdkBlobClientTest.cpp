@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Network-free unit tests for SdkBlobClient's pure helpers: block-id encoding, CRC64
-// checksum-mismatch classification, retry options, and container/blob path parsing across mount types.
+// Network-free unit tests for SdkBlobClient helpers and HTTP pipeline behavior.
 //---------------------------------------------------------------------------------------------------------------------
 #include "gtest/gtest.h"
 #include <azure/core/base64.hpp>
@@ -23,9 +22,38 @@
 #include <vector>
 
 #include "SdkBlobClient.h"
+#include "ScriptedBlobTransport.h"
+#include "RemoteClientException.h"
+#include "DirectoryEntry.h"
+#include "FileAttributes.h"
 #include "StorageInterceptConfig.h"
 #include "StorageInterceptConstants.h"
 #include "TestBase.h"
+//---------------------------------------------------------------------------------------------------------------------
+namespace
+{
+class TestBlobCredential final : public Azure::Core::Credentials::TokenCredential
+{
+public:
+    TestBlobCredential() : TokenCredential("TestBlobCredential") {}
+
+    Azure::Core::Credentials::AccessToken GetToken(
+        const Azure::Core::Credentials::TokenRequestContext&, const Azure::Core::Context&) const override
+    {
+        Azure::Core::Credentials::AccessToken token;
+        token.Token = "test-token";
+        token.ExpiresOn = Azure::DateTime(std::chrono::system_clock::now() + std::chrono::hours(24));
+        return token;
+    }
+};
+
+using Azure::Core::Http::HttpStatusCode;
+
+ScriptedBlobTransport::Reply AuthorizationDenied()
+{
+    return {HttpStatusCode::Forbidden, "AuthorizationPermissionMismatch", ""};
+}
+}
 //---------------------------------------------------------------------------------------------------------------------
 // Friend of SdkBlobClient (see the header). Friendship isn't inherited, so TEST_F bodies reach the
 // privates through these accessors, which are members of this fixture.
@@ -60,6 +88,28 @@ class SdkBlobClientTest : public TestBase
         {
             return client.m_bRefreshableCredential;
         }
+        static size_t AuthorizationPolicyCount(const SdkBlobClient& client)
+        {
+            return client.MakeClientOptions().PerOperationPolicies.size();
+        }
+
+        static void InstallTransport(SdkBlobClient& client, const std::shared_ptr<ScriptedBlobTransport>& transport)
+        {
+            auto options = client.MakeClientOptions();
+            options.Transport.Transport = transport;
+            options.Retry.MaxRetries = 0;
+            client.m_mapServiceClients[""] = std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
+                "https://myacct.blob.core.windows.net", std::make_shared<TestBlobCredential>(), options);
+        }
+
+        void ConfigureIdentity()
+        {
+            ConfigureStaticAccount();
+            OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobAccessToken, "");
+            OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobUseAzureIdentitySDK, "true");
+            OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryBaseDelaySeconds, "0");
+            OverrideConfig(StorageInterceptConstants::ConfigNameRemoteBlobChecksumEnabled, "false");
+        }
 
         // Static-account mount with a fake token; SdkBlobClient construction is network-free.
         void ConfigureStaticAccount()
@@ -75,6 +125,179 @@ class SdkBlobClientTest : public TestBase
             OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobAccessToken, "fake-access-token");
         }
 };
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, AuthorizationPolicy_DisabledForZeroOrOneAttempt)
+{
+    ConfigureIdentity();
+    for (const std::string limit : {"0", "1"})
+    {
+        OverrideConfig(StorageInterceptConstants::ConfigNameBlobAuthorizationRetryMaxAttempts, limit);
+        SdkBlobClient client("");
+        EXPECT_EQ(AuthorizationPolicyCount(client), 0u);
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, AuthorizationPolicy_CoversFetchedIdentityModesAndDynamicAccounts)
+{
+    ConfigureIdentity();
+    for (bool dynamic : {false, true})
+    {
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobDynamicAccount, dynamic ? "true" : "false");
+        SdkBlobClient sdkIdentity("");
+        EXPECT_EQ(AuthorizationPolicyCount(sdkIdentity), 1u);
+
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobUseAzureIdentitySDK, "false");
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobMSIEndpoint, "http://mock-msi");
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobMSISecret, "mock-secret");
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobIdentityClientId, "mock-client");
+        SdkBlobClient msiIdentity("");
+        EXPECT_EQ(AuthorizationPolicyCount(msiIdentity), 1u);
+
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobMSIEndpoint, "");
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobMSISecret, "");
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobFederatedTokenFile, "mock-token-file");
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobTenantId, "mock-tenant");
+        SdkBlobClient workloadIdentity("");
+        EXPECT_EQ(AuthorizationPolicyCount(workloadIdentity), 1u);
+        OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobUseAzureIdentitySDK, "true");
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, AuthorizationPolicy_ExhaustsOnceForEveryOperation)
+{
+    ConfigureIdentity();
+    const std::vector<std::function<void(SdkBlobClient&)>> operations = {
+        [](SdkBlobClient& client) { char buffer[4]; client.ReadChunkSync("blob", buffer, sizeof(buffer), 0); },
+        [](SdkBlobClient& client) { std::vector<DirectoryEntry> entries; client.ReadDirectory("dir", "", entries); },
+        [](SdkBlobClient& client) { FileAttributes attr; client.GetProperties("blob", attr); },
+        [](SdkBlobClient& client) {
+            client.PrepareBlocksForUpload("blob", 1);
+            client.StageBlocksForUpload("blob", "data", 4, 0);
+        },
+        [](SdkBlobClient& client) {
+            client.PrepareBlocksForUpload("blob", 1);
+            client.CommitBlocksForUpload("blob", "version");
+        }};
+
+    for (size_t operation = 0; operation < operations.size(); ++operation)
+    {
+        SCOPED_TRACE(operation);
+        SdkBlobClient client("");
+        auto transport = std::make_shared<ScriptedBlobTransport>(
+            std::vector<ScriptedBlobTransport::Reply>(9, AuthorizationDenied()));
+        InstallTransport(client, transport);
+
+        EXPECT_THROW(operations[operation](client), RemoteClientException);
+        EXPECT_EQ(transport->sendCount, 3u);
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, AuthorizationPolicy_CoversContainerListing)
+{
+    ConfigureIdentity();
+    OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobDynamicContainer, "true");
+    SdkBlobClient client("");
+    auto transport = std::make_shared<ScriptedBlobTransport>(
+        std::vector<ScriptedBlobTransport::Reply>{AuthorizationDenied(),
+            {HttpStatusCode::Ok, "", "<EnumerationResults><Containers/><NextMarker/></EnumerationResults>"}});
+    InstallTransport(client, transport);
+    std::vector<DirectoryEntry> entries;
+
+    EXPECT_EQ(client.ReadDirectory("", "", entries), "");
+    EXPECT_TRUE(entries.empty());
+    EXPECT_EQ(transport->sendCount, 2u);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, AuthorizationPolicy_ReadRecoversAndPreservesEof)
+{
+    ConfigureIdentity();
+    for (const auto status : {HttpStatusCode::PartialContent, HttpStatusCode::RangeNotSatisfiable})
+    {
+        SdkBlobClient client("");
+        auto transport = std::make_shared<ScriptedBlobTransport>(
+            std::vector<ScriptedBlobTransport::Reply>{AuthorizationDenied(),
+                {status, "", status == HttpStatusCode::PartialContent ? "data" : ""}});
+        InstallTransport(client, transport);
+        char buffer[4] = {};
+        const auto count = client.ReadChunkSync("blob", buffer, sizeof(buffer), 0);
+
+        EXPECT_EQ(count, status == HttpStatusCode::PartialContent ? 4 : 0);
+        if (count == 4)
+        {
+            EXPECT_EQ(std::string(buffer, sizeof(buffer)), "data");
+        }
+        EXPECT_EQ(transport->sendCount, 2u);
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, AuthorizationPolicy_StageReplaysBodyWithAndWithoutChecksum)
+{
+    ConfigureIdentity();
+    for (bool checksum : {false, true})
+    {
+        OverrideConfig(StorageInterceptConstants::ConfigNameRemoteBlobUploadChecksumEnabled, checksum ? "true" : "false");
+        SdkBlobClient client("");
+        auto transport = std::make_shared<ScriptedBlobTransport>(
+            std::vector<ScriptedBlobTransport::Reply>{AuthorizationDenied(), AuthorizationDenied(),
+                {HttpStatusCode::Created, "", ""}});
+        InstallTransport(client, transport);
+        client.PrepareBlocksForUpload("blob", 1);
+
+        EXPECT_EQ(client.StageBlocksForUpload("blob", "data", 4, 0), 0);
+        ASSERT_EQ(transport->bodies.size(), 3u);
+        EXPECT_FALSE(transport->bodies[0].empty());
+        EXPECT_EQ(transport->bodies[0], transport->bodies[1]);
+        EXPECT_EQ(transport->bodies[0], transport->bodies[2]);
+        EXPECT_EQ(transport->urls[0], transport->urls[2]);
+        if (!checksum)
+        {
+            EXPECT_EQ(transport->bodies[0], "data");
+        }
+    }
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, AuthorizationPolicy_CommitReplaysBlockListAndMetadata)
+{
+    ConfigureIdentity();
+    SdkBlobClient client("");
+    auto transport = std::make_shared<ScriptedBlobTransport>(
+        std::vector<ScriptedBlobTransport::Reply>{AuthorizationDenied(), {HttpStatusCode::Created, "", ""}});
+    InstallTransport(client, transport);
+    client.PrepareBlocksForUpload("blob", 1);
+
+    EXPECT_EQ(client.CommitBlocksForUpload("blob", "version"), 0);
+    ASSERT_EQ(transport->bodies.size(), 2u);
+    EXPECT_NE(transport->bodies[0].find("<Latest>"), std::string::npos);
+    EXPECT_EQ(transport->bodies[0], transport->bodies[1]);
+    EXPECT_EQ(transport->headers[0].at("x-ms-meta-dacsfileversion"), "version");
+    EXPECT_EQ(transport->headers[1].at("x-ms-meta-dacsfileversion"), "version");
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, AuthorizationPolicy_StatRecoversAcrossListingPages)
+{
+    ConfigureIdentity();
+    SdkBlobClient client("");
+    auto transport = std::make_shared<ScriptedBlobTransport>(
+        std::vector<ScriptedBlobTransport::Reply>{AuthorizationDenied(),
+            {HttpStatusCode::Ok, "", "<EnumerationResults><Blobs/><NextMarker>next</NextMarker></EnumerationResults>"},
+            AuthorizationDenied(),
+            {HttpStatusCode::Ok, "",
+                "<EnumerationResults><Blobs><Blob><Name>blob</Name><Properties>"
+                "<Last-Modified>Wed, 21 Oct 2015 07:28:00 GMT</Last-Modified>"
+                "<Etag>&quot;test-etag&quot;</Etag><Content-Length>4</Content-Length>"
+                "<BlobType>BlockBlob</BlobType></Properties>"
+                "<Metadata><dacsfileversion>version</dacsfileversion></Metadata>"
+                "</Blob></Blobs><NextMarker/></EnumerationResults>"}});
+    InstallTransport(client, transport);
+    FileAttributes attr;
+
+    EXPECT_EQ(client.GetProperties("blob", attr), 0);
+    EXPECT_FALSE(attr.isDir);
+    EXPECT_EQ(attr.size, 4u);
+    EXPECT_EQ(attr.version, "version");
+    EXPECT_EQ(transport->sendCount, 4u);
+    EXPECT_NE(transport->urls[2].find("marker=next"), std::string::npos);
+}
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(SdkBlobClientTest, GetUrlSafeBase64_IsFixedLengthDeterministicAndReversible)
 {
@@ -186,6 +409,7 @@ TEST_F(SdkBlobClientTest, RefreshableCredential_TrueForFetchedIdentityToken)
     SdkBlobClient client("");
 
     EXPECT_TRUE(CallHasRefreshableCredential(client));
+    EXPECT_EQ(AuthorizationPolicyCount(client), 1u);
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(SdkBlobClientTest, RefreshableCredential_FalseForStaticAccessToken)
@@ -195,6 +419,7 @@ TEST_F(SdkBlobClientTest, RefreshableCredential_FalseForStaticAccessToken)
     SdkBlobClient client("");
 
     EXPECT_FALSE(CallHasRefreshableCredential(client));
+    EXPECT_EQ(AuthorizationPolicyCount(client), 0u);
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(SdkBlobClientTest, RefreshableCredential_FalseForSharedKey)
@@ -206,6 +431,7 @@ TEST_F(SdkBlobClientTest, RefreshableCredential_FalseForSharedKey)
     SdkBlobClient client("");
 
     EXPECT_FALSE(CallHasRefreshableCredential(client));
+    EXPECT_EQ(AuthorizationPolicyCount(client), 0u);
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(SdkBlobClientTest, RefreshableCredential_FalseForSas)
@@ -217,6 +443,7 @@ TEST_F(SdkBlobClientTest, RefreshableCredential_FalseForSas)
     SdkBlobClient client("");
 
     EXPECT_FALSE(CallHasRefreshableCredential(client));
+    EXPECT_EQ(AuthorizationPolicyCount(client), 0u);
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(SdkBlobClientTest, PathParsing_StaticAccount)
