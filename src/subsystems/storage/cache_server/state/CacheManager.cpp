@@ -656,31 +656,53 @@ void CacheManager::ScanForSnapshotConsistency(const Snapshot& snapshot)
 
         LOG_INFO("Deleted {} files on disk not found in snapshot. bucket: {}", nDeletedFromDisk, bucket);
 
-        // Delete from cache index the files present in snapshot but not found on disk
+        // Delete from cache index the files present in snapshot but not found on disk.
+        // Files on disk are named with the encoded file name, but the cache index, TTL map and
+        // group ID map are keyed by the original file name.
         int nDeletedFromCacheIndex = 0;
         unordered_map<string, unordered_set<string>> groupIDMapEntriesToCleanup;
         std::unique_lock lock(m_vCacheInfoMapMutex[bucketIndex]);
         for (int fileIndex = 0; fileIndex < snapshotBucket.entries_size(); fileIndex++)
         {
-            const std::string fileInSnapshot = FileNameEncode(snapshotBucket.entries(fileIndex).filename());
-            if (filesOnDisk.find(fileInSnapshot) == filesOnDisk.end())
+            const auto& snapshotEntry = snapshotBucket.entries(fileIndex);
+
+            // Zero-size entries are cached without a file on disk
+            if (snapshotEntry.filesize() == 0 ||
+                filesOnDisk.find(FileNameEncode(snapshotEntry.filename())) != filesOnDisk.end())
             {
-                LOG_INFO("File in snapshot not found on disk. bucket: {}, filename: {}", bucket, fileInSnapshot);
-                nDeletedFromCacheIndex++;
-
-                m_vCacheInfoMap[bucketIndex].erase(fileInSnapshot);
-                if (snapshotBucket.entries(fileIndex).expirytimestamp() > 0)
-                {
-                    m_vCacheTTLMap[bucketIndex][static_cast<time_t>(snapshotBucket.entries(fileIndex).expirytimestamp())].remove(fileInSnapshot);
-                }
-
-                if (!snapshotBucket.entries(fileIndex).groupid().empty())
-                {
-                    groupIDMapEntriesToCleanup[snapshotBucket.entries(fileIndex).groupid()].insert(fileInSnapshot);
-                }
-
-                m_totalCachedSize.fetch_sub(snapshotBucket.entries(fileIndex).filesize());
+                continue;
             }
+
+            // The entry may not be in the index: expired entries are skipped when loading the snapshot,
+            // and when this scan runs in the background the entry may have been removed or re-uploaded
+            // since. Only remove and account for a completed entry that is still in the index.
+            auto cacheInfoIter = m_vCacheInfoMap[bucketIndex].find(snapshotEntry.filename());
+            if (cacheInfoIter == m_vCacheInfoMap[bucketIndex].end() ||
+                cacheInfoIter->second.m_status != CacheStatus::COMPLETED)
+            {
+                continue;
+            }
+
+            LOG_INFO("File in snapshot not found on disk. bucket: {}, filename: {}", bucket, snapshotEntry.filename());
+            nDeletedFromCacheIndex++;
+
+            const CacheInfo& cacheInfo = cacheInfoIter->second;
+            if (cacheInfo.m_expiryTime != 0)
+            {
+                auto ttlMapIter = m_vCacheTTLMap[bucketIndex].find(cacheInfo.m_expiryTime);
+                if (ttlMapIter != m_vCacheTTLMap[bucketIndex].end())
+                {
+                    ttlMapIter->second.remove(cacheInfoIter->first);
+                }
+            }
+
+            if (!cacheInfo.m_groupId.empty())
+            {
+                groupIDMapEntriesToCleanup[cacheInfo.m_groupId].insert(cacheInfoIter->first);
+            }
+
+            m_totalCachedSize.fetch_sub(cacheInfo.m_fileSize);
+            m_vCacheInfoMap[bucketIndex].erase(cacheInfoIter);
         }
 
         lock.unlock();

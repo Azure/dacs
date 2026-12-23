@@ -44,6 +44,8 @@ class CacheManager
     FRIEND_TEST(CacheManagerTest, FailedDuplicateUploadCannotResetCommittedFile);
     FRIEND_TEST(CacheManagerTest, TestEviction);
     FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
+    FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyRemovesEntriesMissingOnDisk);
+    FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyIgnoresEntriesNotInIndex);
 
     public:
         static CacheManager& GetInstance();

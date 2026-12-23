@@ -13,6 +13,8 @@
 // limitations under the License.
 
 #include <stdlib.h>
+#include <algorithm>
+#include <fstream>
 #include "CacheManagerTest.h"
 #include "CacheManager.h"
 #include "Constants.h"
@@ -555,5 +557,130 @@ TEST_F(CacheManagerTest, TestDynamicEviction)
     ValidateCacheEntry(fileNames[2], fileSize, 0, "testGroup");
     ValidateCacheEntry(fileNames[3], fileSize, 0, "testGroup");
     ASSERT_EQ(CacheManager::GetInstance().m_totalCachedSize.load(), 2 * fileSize);
+}
+//---------------------------------------------------------------------------------------------------------------------
+namespace
+{
+    // Create the on-disk cache file for an entry, as a completed upload would.
+    void WriteCacheFile(const std::string& fileName, uint64_t fileSize)
+    {
+        std::ofstream file(GetCachePath(fileName), std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(file.is_open());
+        const std::string data(fileSize, 'x');
+        file.write(data.data(), static_cast<std::streamsize>(data.size()));
+        ASSERT_TRUE(file.good());
+    }
+
+    bool ListContains(const std::list<std::string>& entries, const std::string& fileName)
+    {
+        return std::find(entries.begin(), entries.end(), fileName) != entries.end();
+    }
+} // namespace
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, ScanForSnapshotConsistencyRemovesEntriesMissingOnDisk)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string missingTTLFile = "/test/scanConsistency/missingWithTTL";
+    const std::string missingGroupFile = "/test/scanConsistency/missingWithGroup";
+    const std::string presentFile = "/test/scanConsistency/present";
+    const std::string emptyFile = "/test/scanConsistency/empty";
+    const std::string groupId = "scanConsistencyGroup";
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    AddCacheEntry(missingTTLFile, 100, 3600, "");
+    AddCacheEntry(missingGroupFile, 300, 0, groupId);
+    AddCacheEntry(presentFile, 200, 0, groupId);
+    AddCacheEntry(emptyFile, 0, 0, "");
+    const time_t ttlBucket = cacheManager.GetCacheInfo(missingTTLFile).m_expiryTime;
+    ASSERT_GT(ttlBucket, 0);
+
+    // Only the non-empty present file exists on disk; zero-size entries never have a file
+    WriteCacheFile(presentFile, 200);
+
+    std::shared_ptr<snapshot::Snapshot> snapshot = cacheManager.TakeSnapshot();
+    ASSERT_NE(snapshot, nullptr);
+    RESET_CACHE_MANAGER();
+    cacheManager.InitializeFromSnapshot(*snapshot);
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 600ULL);
+
+    cacheManager.ScanForSnapshotConsistency(*snapshot);
+
+    // Entries whose files are missing are removed from the cache index
+    ValidateCacheEntryNotExists(missingTTLFile);
+    ValidateCacheEntryNotExists(missingGroupFile);
+    // Entries with a file on disk, and zero-size entries, are kept
+    ValidateCacheEntry(presentFile, 200, 0, groupId);
+    ValidateCacheEntry(emptyFile, 0, 0, "");
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 200ULL);
+
+    // ... and from the TTL and group ID indexes
+    const auto& ttlMap = cacheManager.m_vCacheTTLMap[GetHashBucket(missingTTLFile)];
+    const auto ttlIter = ttlMap.find(ttlBucket);
+    if (ttlIter != ttlMap.end())
+    {
+        ASSERT_FALSE(ListContains(ttlIter->second, missingTTLFile));
+    }
+
+    const auto& groupMap = cacheManager.m_vCacheGroupIDMap[GetHashBucket(groupId)];
+    const auto groupIter = groupMap.find(groupId);
+    ASSERT_NE(groupIter, groupMap.end());
+    ASSERT_FALSE(ListContains(groupIter->second, missingGroupFile));
+    ASSERT_TRUE(ListContains(groupIter->second, presentFile));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, ScanForSnapshotConsistencyIgnoresEntriesNotInIndex)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string expiredFile = "/test/scanConsistency/expired";
+    const std::string removedFile = "/test/scanConsistency/removed";
+    const std::string presentFile = "/test/scanConsistency/present";
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    AddCacheEntry(expiredFile, 100, 3600, "");
+    AddCacheEntry(removedFile, 300, 0, "");
+    AddCacheEntry(presentFile, 200, 0, "");
+    WriteCacheFile(presentFile, 200);
+
+    std::shared_ptr<snapshot::Snapshot> snapshot = cacheManager.TakeSnapshot();
+    ASSERT_NE(snapshot, nullptr);
+
+    // Make one entry expired in the snapshot, so InitializeFromSnapshot skips it
+    bool foundExpiredEntry = false;
+    for (auto& bucket : *snapshot->mutable_buckets())
+    {
+        for (auto& entry : *bucket.mutable_entries())
+        {
+            if (entry.filename() == expiredFile)
+            {
+                entry.set_expirytimestamp(static_cast<uint64_t>(time(NULL) - 60));
+                foundExpiredEntry = true;
+            }
+        }
+    }
+    ASSERT_TRUE(foundExpiredEntry);
+
+    RESET_CACHE_MANAGER();
+    cacheManager.InitializeFromSnapshot(*snapshot);
+    ValidateCacheEntryNotExists(expiredFile);
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 500ULL);
+
+    // Remove another entry after load, as can happen while a background scan is pending
+    ASSERT_TRUE(cacheManager.ResetCacheInfo(removedFile, 300));
+    ValidateCacheEntryNotExists(removedFile);
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 200ULL);
+
+    cacheManager.ScanForSnapshotConsistency(*snapshot);
+
+    // Entries that are not in the index must not be subtracted from the cached size again
+    ValidateCacheEntry(presentFile, 200, 0, "");
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 200ULL);
 }
 //---------------------------------------------------------------------------------------------------------------------
