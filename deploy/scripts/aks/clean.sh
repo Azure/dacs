@@ -18,11 +18,14 @@ set -euo pipefail
 
 # Function to display usage information
 usage() {
-    echo "Usage: $0 --resource-group <AKS_RESOURCE_GROUP>"
+    echo "Usage: $0 --resource-group <AKS_RESOURCE_GROUP> [--force]"
     echo "  --resource-group  AKS resource group name"
+    echo "  --force           Delete the resource group even if it contains resources not created by our templates"
     echo "  --resource-prefix (Optional) Delete only this integration suite/run, never its resource group"
     exit 1
 }
+
+FORCE=false
 
 # Parse command-line arguments
 RESOURCE_PREFIX=""
@@ -31,6 +34,7 @@ while [[ "$#" -gt 0 ]]; do
     case $1 in
         --resource-group) AKS_RESOURCE_GROUP="$2"; shift ;;
         --resource-prefix) RESOURCE_PREFIX="$2"; shift ;;
+        --force) FORCE=true ;;
         *) usage ;;
     esac
     shift
@@ -134,11 +138,43 @@ if [[ "$AKS_RESOURCE_GROUP" == dacs-integration || -n "$RESOURCE_PREFIX" ]]; the
     exit 0
 fi
 
+# Remove role assignments held by the cluster's kubelet identity, e.g. AcrPull granted to the kubelet
+# by create.sh. They are scoped to registries outside this resource
+# group, so deleting the cluster leaves them orphaned and they count toward the subscription's
+# role assignment limit.
+remove_kubelet_role_assignments() {
+    local kubelet_object_id assignment_ids
+    kubelet_object_id=$(az aks show --resource-group "$AKS_RESOURCE_GROUP" --name "${AKS_RESOURCE_GROUP}-cluster" \
+        --query identityProfile.kubeletidentity.objectId --output tsv) || kubelet_object_id=""
+    if [[ -z "$kubelet_object_id" ]]; then
+        echo "No kubelet identity found for ${AKS_RESOURCE_GROUP}-cluster. Skipping role assignment cleanup."
+        return
+    fi
+
+    assignment_ids=$(az role assignment list --all --assignee-object-id "$kubelet_object_id" \
+        --fill-principal-name false --fill-role-definition-name false \
+        --query "[].id" --output tsv) || assignment_ids=""
+    if [[ -z "$assignment_ids" ]]; then
+        echo "No role assignments found for kubelet identity $kubelet_object_id."
+        return
+    fi
+
+    echo "Removing role assignments of kubelet identity $kubelet_object_id:"
+    echo "$assignment_ids"
+    # shellcheck disable=SC2086 # intentional word splitting into one --ids argument per assignment
+    az role assignment delete --ids $assignment_ids \
+        || echo "Warning: Failed to remove some role assignments of kubelet identity $kubelet_object_id."
+}
+
+
 # Check if the AKS cluster exists
 if az aks show --resource-group "$AKS_RESOURCE_GROUP" --name "${AKS_RESOURCE_GROUP}-cluster" > /dev/null 2>&1; then
+    remove_kubelet_role_assignments
     echo "Deleting AKS cluster ${AKS_RESOURCE_GROUP}-cluster in resource group $AKS_RESOURCE_GROUP"
-    az aks delete --name "${AKS_RESOURCE_GROUP}-cluster" --resource-group "$AKS_RESOURCE_GROUP" --yes --no-wait
-    echo "Marked AKS cluster for deletion."
+    # Wait for the cluster deletion: deleting the resource group while it is still in progress fails
+    # (subnet in use, data collection rule associations) and the group is left behind.
+    az aks delete --name "${AKS_RESOURCE_GROUP}-cluster" --resource-group "$AKS_RESOURCE_GROUP" --yes
+    echo "Deleted AKS cluster."
 else
     echo "AKS cluster ${AKS_RESOURCE_GROUP}-cluster does not exist in resource group $AKS_RESOURCE_GROUP"
 fi
@@ -150,17 +186,21 @@ if [ "$(az group exists --name "$AKS_RESOURCE_GROUP")" = "false" ]; then
 fi
 
 # Check if the resource group is empty or only has resources we created
-# All resources created by our Bicep templates are tagged with managedBy=cache-server-infra
-unmanaged_resources=$(az resource list --resource-group "$AKS_RESOURCE_GROUP" \
-    --query "[?tags.managedBy != 'cache-server-infra' && !starts_with(name, 'NRMS-')].name" \
-    --output tsv)
-if [[ -n "$unmanaged_resources" ]]; then
-    echo "Resource group $AKS_RESOURCE_GROUP contains unmanaged resources: $unmanaged_resources"
-    echo "Skipping resource group deletion as a safety measure."
-    exit 0
+# All resources created by our Bicep templates are tagged with managedBy=cache-server-infra.
+# NRMS- network security groups and Event Grid system topics of our storage accounts are created by
+# Azure itself (untagged) and must not block the deletion.
+if [[ "$FORCE" != "true" ]]; then
+    unmanaged_resources=$(az resource list --resource-group "$AKS_RESOURCE_GROUP" \
+        --query "[?tags.managedBy != 'cache-server-infra' && !starts_with(name, 'NRMS-') && type != 'Microsoft.EventGrid/systemTopics'].name" \
+        --output tsv)
+    if [[ -n "$unmanaged_resources" ]]; then
+        echo "##vso[task.logissue type=warning]Resource group $AKS_RESOURCE_GROUP contains unmanaged resources: $unmanaged_resources"
+        echo "Skipping resource group deletion as a safety measure."
+        exit 0
+    fi
 fi
 
-echo "Resource group $AKS_RESOURCE_GROUP is empty. Deleting resource group."
+echo "Deleting resource group $AKS_RESOURCE_GROUP."
 az group delete --name "$AKS_RESOURCE_GROUP" --yes --no-wait
 
 echo "Resource group $AKS_RESOURCE_GROUP marked for deletion."
