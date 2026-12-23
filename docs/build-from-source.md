@@ -127,6 +127,14 @@ Run all native and Go unit tests before submitting a broad change:
 make test
 ```
 
+Server-backed `CacheClientLibTests` cases skip unless a CacheServer is
+running. For cache client or server changes, run them against a local
+CacheServer (after `make build`):
+
+```bash
+./bldenv.sh /bin/bash "./src/subsystems/storage/storage_intercept/integration_tests/run_cache_client_tests.sh Debug"
+```
+
 Integration and end-to-end tests require additional services or a Kubernetes
 cluster. See [Testing](../test/README.md) for those prerequisites and
 workflows.
