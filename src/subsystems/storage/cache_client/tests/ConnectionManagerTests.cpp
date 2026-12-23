@@ -15,6 +15,7 @@
 #include "ConnectionManagerTests.h"
 #include "gtest/gtest.h"
 #include "CacheClient.h"
+#include "ConnectionUtils.h"
 #include "SocketConnection.h"
 #include <chrono>
 #include <thread>
@@ -734,23 +735,142 @@ TEST_F(ConnectionManagerTests, IsIbZeroCopyEnabledRespectsEnvVar)
 //---------------------------------------------------------------------------------------------------------------------
 // Test: SO_RCVTIMEO / SO_SNDTIMEO are set correctly on the socket
 //---------------------------------------------------------------------------------------------------------------------
-// RAII guard to temporarily lower SocketConnection::socketTimeoutMillisMin for faster tests.
-struct ScopedMinTimeout
+// Set both bounds so the process environment cannot change the test timeout.
+struct ScopedSocketTimeoutBounds
 {
-    explicit ScopedMinTimeout(uint32_t tempValue)
-        : m_saved(SocketConnection::socketTimeoutMillisMin)
+    explicit ScopedSocketTimeoutBounds(uint32_t tempValue)
+        : m_savedMin(0)
+        , m_savedMax(0)
     {
+        SocketConnection::InitializeTimeoutsFromEnvironment();
+        m_savedMin = SocketConnection::socketTimeoutMillisMin;
+        m_savedMax = SocketConnection::socketTimeoutMillisMax;
         SocketConnection::socketTimeoutMillisMin = tempValue;
+        SocketConnection::socketTimeoutMillisMax = tempValue;
     }
-    ~ScopedMinTimeout() { SocketConnection::socketTimeoutMillisMin = m_saved; }
+    ~ScopedSocketTimeoutBounds()
+    {
+        SocketConnection::socketTimeoutMillisMin = m_savedMin;
+        SocketConnection::socketTimeoutMillisMax = m_savedMax;
+    }
 private:
-    uint32_t m_saved;
+    uint32_t m_savedMin;
+    uint32_t m_savedMax;
 };
+//---------------------------------------------------------------------------------------------------------------------
+struct ScopedSocketTimeoutSettings
+{
+    ScopedSocketTimeoutSettings()
+        : m_previous([] {
+            SocketConnection::InitializeTimeoutsFromEnvironment();
+            return SocketConnection::TimeoutSettings{
+                SocketConnection::socketTimeoutMillisMin,
+                SocketConnection::socketTimeoutMillisMax,
+                SocketConnection::socketTimeoutMillisPerMB
+            };
+        }())
+    {
+        SocketConnection::SetTimeoutSettings({15000, 120000, 2000});
+    }
+
+    ~ScopedSocketTimeoutSettings()
+    {
+        SocketConnection::SetTimeoutSettings(m_previous);
+    }
+
+private:
+    SocketConnection::TimeoutSettings m_previous;
+};
+//---------------------------------------------------------------------------------------------------------------------
+struct ScopedSocketTimeoutEnv
+{
+    ScopedSocketTimeoutEnv(const char* name, const char* value)
+        : m_name(name)
+        , m_hadValue(false)
+    {
+        if (const char* previous = std::getenv(name))
+        {
+            m_previous = previous;
+            m_hadValue = true;
+        }
+        setenv(name, value, 1);
+    }
+
+    ~ScopedSocketTimeoutEnv()
+    {
+        if (m_hadValue)
+        {
+            setenv(m_name.c_str(), m_previous.c_str(), 1);
+        }
+        else
+        {
+            unsetenv(m_name.c_str());
+        }
+    }
+
+    std::string m_name;
+    std::string m_previous;
+    bool m_hadValue;
+};
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(ConnectionManagerTests, SocketTimeoutSettingsFromEnvironment)
+{
+    SocketConnection::InitializeTimeoutsFromEnvironment();
+    const SocketConnection::TimeoutSettings previous{
+        SocketConnection::socketTimeoutMillisMin,
+        SocketConnection::socketTimeoutMillisMax,
+        SocketConnection::socketTimeoutMillisPerMB
+    };
+    ScopedSocketTimeoutEnv min("DACS_SOCKET_TIMEOUT_MIN_MS", "3000");
+    ScopedSocketTimeoutEnv max("DACS_SOCKET_TIMEOUT_MAX_MS", "5000");
+    ScopedSocketTimeoutEnv perMB("DACS_SOCKET_TIMEOUT_PER_MB_MS", "100");
+    const auto settings = SocketConnection::ReadTimeoutSettingsFromEnvironment();
+    SocketConnection::SetTimeoutSettings(settings);
+
+    EXPECT_EQ(SocketConnection::GetTimeoutMillis(1024), 3000);
+    EXPECT_EQ(SocketConnection::GetTimeoutMillis(32ULL * 1024 * 1024), 3200);
+    EXPECT_EQ(SocketConnection::GetTimeoutMillis(100ULL * 1024 * 1024), 5000);
+
+    setenv("DACS_SOCKET_TIMEOUT_PER_MB_MS", "1", 1);
+    SocketConnection::SetTimeoutSettings(SocketConnection::ReadTimeoutSettingsFromEnvironment());
+    EXPECT_EQ(SocketConnection::GetTimeoutMillis(32ULL * 1024 * 1024), 3000);
+    SocketConnection::SetTimeoutSettings(previous);
+
+    EXPECT_EQ(connectionutils::CalcIoTimeoutMillis(1ULL << 54, 1ULL << 30,
+        settings.minMillis, settings.maxMillis), 5000u);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(ConnectionManagerTests, InvalidSocketTimeoutEnvironment)
+{
+    ScopedSocketTimeoutEnv min("DACS_SOCKET_TIMEOUT_MIN_MS", "1000");
+    ScopedSocketTimeoutEnv max("DACS_SOCKET_TIMEOUT_MAX_MS", "5000");
+    ScopedSocketTimeoutEnv perMB("DACS_SOCKET_TIMEOUT_PER_MB_MS", "100");
+
+    for (const char* value : {"", "-1", "3s", "0", "2147483648"})
+    {
+        setenv("DACS_SOCKET_TIMEOUT_MIN_MS", value, 1);
+        EXPECT_THROW(SocketConnection::ReadTimeoutSettingsFromEnvironment(), std::invalid_argument);
+    }
+    setenv("DACS_SOCKET_TIMEOUT_MIN_MS", "6000", 1);
+    EXPECT_THROW(SocketConnection::ReadTimeoutSettingsFromEnvironment(), std::invalid_argument);
+    setenv("DACS_SOCKET_TIMEOUT_MIN_MS", "1000", 1);
+    setenv("DACS_SOCKET_TIMEOUT_MAX_MS", "0", 1);
+    EXPECT_THROW(SocketConnection::ReadTimeoutSettingsFromEnvironment(), std::invalid_argument);
+    setenv("DACS_SOCKET_TIMEOUT_MAX_MS", "2147483648", 1);
+    EXPECT_THROW(SocketConnection::ReadTimeoutSettingsFromEnvironment(), std::invalid_argument);
+    setenv("DACS_SOCKET_TIMEOUT_MAX_MS", "5000", 1);
+    setenv("DACS_SOCKET_TIMEOUT_PER_MB_MS", "0", 1);
+    EXPECT_THROW(SocketConnection::ReadTimeoutSettingsFromEnvironment(), std::invalid_argument);
+    setenv("DACS_SOCKET_TIMEOUT_PER_MB_MS", "100ms", 1);
+    EXPECT_THROW(SocketConnection::ReadTimeoutSettingsFromEnvironment(), std::invalid_argument);
+    setenv("DACS_SOCKET_TIMEOUT_PER_MB_MS", "2147483648", 1);
+    EXPECT_THROW(SocketConnection::ReadTimeoutSettingsFromEnvironment(), std::invalid_argument);
+}
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(ConnectionManagerTests, ReceiveTimesOutWhenServerSendsNoData)
 {
-    // Lower the minimum timeout so the test runs in ~500 ms instead of 15 s.
-    ScopedMinTimeout scopedTimeout(500);
+    // Set both bounds to 500 ms so the test does not use external timeout settings.
+    ScopedSocketTimeoutBounds scopedTimeout(500);
 
     int serverFd = StartMockServer(TEST_PORT);
     ASSERT_GE(serverFd, 0);
@@ -803,6 +923,7 @@ TEST_F(ConnectionManagerTests, RecvTimeoutSocketOptionIsSetAfterReceive)
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(ConnectionManagerTests, RecvTimeoutSocketOptionUpdatedForDifferentSize)
 {
+    ScopedSocketTimeoutSettings timeouts;
     // Verify SO_RCVTIMEO is updated when the same connection is reused with a different IO size.
     int spFds[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, spFds), 0);
@@ -850,6 +971,7 @@ TEST_F(ConnectionManagerTests, RecvTimeoutSocketOptionUpdatedForDifferentSize)
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(ConnectionManagerTests, RequestBytesWrittenControlsReceiveTimeout)
 {
+    ScopedSocketTimeoutSettings timeouts;
     int spFds[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, spFds), 0);
 
@@ -923,7 +1045,7 @@ TEST_F(ConnectionManagerTests, SendTimesOutWhenReceiveBufferFull)
     // Verify that Send() returns early (bytes written < requested) when the socket
     // send buffer is full and no one is consuming data from the other end.
     // The timeout comes from poll(POLLOUT, timeoutMillis) inside TimedWrite.
-    ScopedMinTimeout scopedTimeout(500);
+    ScopedSocketTimeoutBounds scopedTimeout(500);
 
     int spFds[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, spFds), 0);

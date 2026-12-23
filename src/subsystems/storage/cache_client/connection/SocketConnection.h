@@ -41,10 +41,21 @@ class SocketConnection : public IConnection
 
         void ResetConnection();
 
+        static void InitializeTimeoutsFromEnvironment();
+
     private:
+        struct TimeoutSettings
+        {
+            uint32_t minMillis;
+            uint32_t maxMillis;
+            uint32_t millisPerMB;
+        };
+
         ssize_t TimedRead(void* buf, size_t nByte);
         ssize_t TimedWrite(const void* buf, size_t nByte);
 
+        static TimeoutSettings ReadTimeoutSettingsFromEnvironment();
+        static void SetTimeoutSettings(TimeoutSettings settings);
         static uint32_t socketTimeoutMillisMin;
         static uint32_t socketTimeoutMillisMax;
         static uint32_t socketTimeoutMillisPerMB;
@@ -60,6 +71,9 @@ class SocketConnection : public IConnection
         FRIEND_TEST(ConnectionManagerTests, RecvTimeoutSocketOptionUpdatedForDifferentSize);
         FRIEND_TEST(ConnectionManagerTests, RequestBytesWrittenControlsReceiveTimeout);
         FRIEND_TEST(ConnectionManagerTests, SndTimeoutSocketOptionIsSetAfterSend);
-        friend struct ScopedMinTimeout;
+        FRIEND_TEST(ConnectionManagerTests, SocketTimeoutSettingsFromEnvironment);
+        FRIEND_TEST(ConnectionManagerTests, InvalidSocketTimeoutEnvironment);
+        friend struct ScopedSocketTimeoutBounds;
+        friend struct ScopedSocketTimeoutSettings;
 };
 //---------------------------------------------------------------------------------------------------------------------

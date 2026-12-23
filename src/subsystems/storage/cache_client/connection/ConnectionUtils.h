@@ -28,7 +28,12 @@ namespace connectionutils
                                         uint64_t maxMillis)
     {
         constexpr uint64_t ONE_MB = 1048576;
-        uint64_t t = (ioSizeInBytes / ONE_MB) * millisPerMB;
+        const uint64_t sizeInMB = ioSizeInBytes / ONE_MB;
+        if (millisPerMB != 0 && sizeInMB > maxMillis / millisPerMB)
+        {
+            return maxMillis;
+        }
+        uint64_t t = sizeInMB * millisPerMB;
         if (t < minMillis) t = minMillis;
         if (t > maxMillis) t = maxMillis;
         return t;

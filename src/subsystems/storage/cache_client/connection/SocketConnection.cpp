@@ -21,17 +21,84 @@
 #include <sys/time.h>
 #include <netinet/tcp.h>
 #include <algorithm>
+#include <charconv>
+#include <cstring>
+#include <cstdlib>
+#include <limits>
+#include <stdexcept>
+#include <string>
 #include <string.h>
 #include <errno.h>
 //---------------------------------------------------------------------------------------------------------------------
 using namespace std;
 //---------------------------------------------------------------------------------------------------------------------
-uint32_t SocketConnection::socketTimeoutMillisMin = 15000;
-uint32_t SocketConnection::socketTimeoutMillisMax = 120000;
-uint32_t SocketConnection::socketTimeoutMillisPerMB = 2000;
+namespace
+{
+constexpr uint32_t DEFAULT_TIMEOUT_MIN_MS = 15000;
+constexpr uint32_t DEFAULT_TIMEOUT_MAX_MS = 120000;
+constexpr uint32_t DEFAULT_TIMEOUT_PER_MB_MS = 2000;
+
+uint32_t ReadTimeoutMillis(const char* name, uint32_t defaultMillis)
+{
+    const char* text = std::getenv(name);
+    if (text == nullptr)
+    {
+        return defaultMillis;
+    }
+
+    uint32_t value = 0;
+    const char* end = text + std::strlen(text);
+    const auto [parsedEnd, error] = std::from_chars(text, end, value);
+    if (error != std::errc{} || parsedEnd != end ||
+        value > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||
+        value == 0)
+    {
+        throw std::invalid_argument(std::string(name) + " must be an integer from 1 to INT_MAX milliseconds");
+    }
+    return value;
+}
+}
+//---------------------------------------------------------------------------------------------------------------------
+uint32_t SocketConnection::socketTimeoutMillisMin = DEFAULT_TIMEOUT_MIN_MS;
+uint32_t SocketConnection::socketTimeoutMillisMax = DEFAULT_TIMEOUT_MAX_MS;
+uint32_t SocketConnection::socketTimeoutMillisPerMB = DEFAULT_TIMEOUT_PER_MB_MS;
+//---------------------------------------------------------------------------------------------------------------------
+SocketConnection::TimeoutSettings SocketConnection::ReadTimeoutSettingsFromEnvironment()
+{
+    const TimeoutSettings settings{
+        ReadTimeoutMillis("DACS_SOCKET_TIMEOUT_MIN_MS", DEFAULT_TIMEOUT_MIN_MS),
+        ReadTimeoutMillis("DACS_SOCKET_TIMEOUT_MAX_MS", DEFAULT_TIMEOUT_MAX_MS),
+        ReadTimeoutMillis("DACS_SOCKET_TIMEOUT_PER_MB_MS", DEFAULT_TIMEOUT_PER_MB_MS)
+    };
+    if (settings.minMillis > settings.maxMillis)
+    {
+        throw std::invalid_argument("DACS_SOCKET_TIMEOUT_MIN_MS must not exceed DACS_SOCKET_TIMEOUT_MAX_MS");
+    }
+    return settings;
+}
+//---------------------------------------------------------------------------------------------------------------------
+void SocketConnection::SetTimeoutSettings(TimeoutSettings settings)
+{
+    socketTimeoutMillisMin = settings.minMillis;
+    socketTimeoutMillisMax = settings.maxMillis;
+    socketTimeoutMillisPerMB = settings.millisPerMB;
+}
+//---------------------------------------------------------------------------------------------------------------------
+void SocketConnection::InitializeTimeoutsFromEnvironment()
+{
+    static const bool initialized = [] {
+        const auto settings = ReadTimeoutSettingsFromEnvironment();
+        SetTimeoutSettings(settings);
+        LOG_INFO("Cache socket timeouts: min={}ms, max={}ms, perMB={}ms",
+            socketTimeoutMillisMin, socketTimeoutMillisMax, socketTimeoutMillisPerMB);
+        return true;
+    }();
+    (void)initialized;
+}
 //---------------------------------------------------------------------------------------------------------------------
 /*static*/ int SocketConnection::GetTimeoutMillis(size_t ioSizeInBytes)
 {
+    InitializeTimeoutsFromEnvironment();
     return static_cast<int>(connectionutils::CalcIoTimeoutMillis(
         static_cast<uint64_t>(ioSizeInBytes),
         static_cast<uint64_t>(socketTimeoutMillisPerMB),
