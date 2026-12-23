@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git ca-certificates libfuse3-dev pkg-config build-essential && \
     rm -rf /var/lib/apt/lists/*
 ARG BLOBFUSE2_REPO=https://github.com/Azure/azure-storage-fuse.git
-ARG BLOBFUSE2_COMMIT=a6d18445f48f1d8d060e91ccea3d2576c853cc61
+ARG BLOBFUSE2_COMMIT=a020a773dbc1bf54b0289bc8538db4691b5a977d
 RUN git init /src/blobfuse2 && \
     git -C /src/blobfuse2 remote add origin "${BLOBFUSE2_REPO}" && \
     git -C /src/blobfuse2 fetch --depth 1 origin "${BLOBFUSE2_COMMIT}" && \
