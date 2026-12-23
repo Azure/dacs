@@ -81,10 +81,7 @@ package_chart() (
             "s#^([[:space:]]*registry:)[[:space:]]*dacstest\.azurecr\.io\$#\\1 \"\"#" \
             "$VALUES_FILE"
         sed -i -E \
-            "s#^([[:space:]]*repository:)[[:space:]]*(acstor/dacs-server|dacs/cache-server|cache-server)\$#\\1 $REGISTRY/dacs/cache-server#" \
-            "$VALUES_FILE"
-        sed -i -E \
-            "s#^([[:space:]]*repository:)[[:space:]]*(acstor/dacs-scheduler|dacs/cacheserver-scheduler|cacheserver-scheduler)\$#\\1 $REGISTRY/dacs/cacheserver-scheduler#" \
+            "s#^([[:space:]]*repository:)[[:space:]]*(dacs/cache-server|cache-server)\$#\\1 $REGISTRY/dacs/cache-server#" \
             "$VALUES_FILE"
         sed -i -E \
             "s#^([[:space:]]*repository:)[[:space:]]*(acstor/dacs-controller|dacs/cache-controller|cache-controller)\$#\\1 $REGISTRY/dacs/cache-controller#" \
@@ -120,14 +117,10 @@ echo "Container Version: $CONTAINER_VERSION"
 # Build and push prereq chart
 package_chart "$REPOSITORY_ROOT/helm/dacs-prereq" "dacs-prereq"
 
-# Build and push main cache-server chart
-package_chart "$REPOSITORY_ROOT/helm/cache-server" "cache-server"
-
 # Build and push dacs chart
 package_chart "$REPOSITORY_ROOT/src/subsystems/cache-controller/charts/dacs" "dacs"
 
 cat > "$METADATA_FILE" << EOF
-CACHE_SERVER_CHART_VERSION=$CHART_VERSION
 CACHE_SERVER_PREREQ_CHART_VERSION=$CHART_VERSION
 CACHE_CONTROLLER_CHART_VERSION=$CHART_VERSION
 APP_VERSION=$SOURCE_VERSION

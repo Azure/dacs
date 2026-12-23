@@ -41,12 +41,6 @@ parameters:
     default: dacstest.azurecr.io
   - name: azureServiceConnection
     type: string
-  - name: helmChart
-    type: string
-    default: dacs
-    values:
-      - dacs
-      - cache-server
   - name: helmArgs
     type: string
     default: ''
@@ -197,37 +191,26 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 set -euo pipefail
-                echo "Deploying with chart=${{ parameters.helmChart }}, build=$(cacheServerBuildNumber)..."
+                echo "Deploying dacs chart, build=$(cacheServerBuildNumber)..."
                 prereq_enabled=true
                 if [[ "${BUNDLED_PREREQUISITES,,}" != true ]]; then
                     make helm-prereq-install \
                         DOCKER_REGISTRY="$DOCKER_REGISTRY" BUILD_NUMBER="$(cacheServerBuildNumber)"
                     prereq_enabled=false
                 fi
-                if [[ "${{ parameters.helmChart }}" == dacs ]]; then
-                    make helm-dacs-install \
-                        CACHE_SERVER_PREREQ_ENABLED="$prereq_enabled" \
-                        CACHE_SETUP_IMG="$DOCKER_REGISTRY/dacs/cache-setup" \
-                        DOCKER_REGISTRY="$DOCKER_REGISTRY" BUILD_NUMBER="$(cacheServerBuildNumber)" \
-                        DACS_CACHE_CHART_REPO=dacs/helmchart/dacs \
-                        DACS_CACHE_CHART_VERSION="$(cacheServerChartVersion)" \
-                        HELM_ARGS="--set global.registry= --set manager.image.repository=$DOCKER_REGISTRY/dacs/cache-controller --set manager.cacheServerImage.repository=$DOCKER_REGISTRY/dacs/cache-server $EXTRA_HELM_ARGS"
-                else
-                    make helm-install \
-                        CACHE_SERVER_PREREQ_ENABLED="$prereq_enabled" \
-                        CACHE_SETUP_IMG="$DOCKER_REGISTRY/dacs/cache-setup" \
-                        DOCKER_REGISTRY="$DOCKER_REGISTRY" BASE_REPO="$DOCKER_REGISTRY/dacs" \
-                        BUILD_NUMBER="$(cacheServerBuildNumber)" \
-                        HELM_CHART_REPO=dacs/helmchart/cache-server \
-                        HELM_CHART_VERSION="$(cacheServerChartVersion)" \
-                        HELM_ARGS="$EXTRA_HELM_ARGS"
-                fi
+                make helm-dacs-install \
+                    CACHE_SERVER_PREREQ_ENABLED="$prereq_enabled" \
+                    CACHE_SETUP_IMG="$DOCKER_REGISTRY/dacs/cache-setup" \
+                    DOCKER_REGISTRY="$DOCKER_REGISTRY" BUILD_NUMBER="$(cacheServerBuildNumber)" \
+                    DACS_CACHE_CHART_REPO=dacs/helmchart/dacs \
+                    DACS_CACHE_CHART_VERSION="$(cacheServerChartVersion)" \
+                    HELM_ARGS="--set global.registry= --set manager.image.repository=$DOCKER_REGISTRY/dacs/cache-controller --set manager.cacheServerImage.repository=$DOCKER_REGISTRY/dacs/cache-server $EXTRA_HELM_ARGS"
             env:
               DOCKER_REGISTRY: ${{ parameters.dockerRegistry }}
               EXTRA_HELM_ARGS: ${{ parameters.helmArgs }}
               BUNDLED_PREREQUISITES: ${{ parameters.bundledPrerequisites }}
 
-          - ${{ if and(eq(parameters.helmChart, 'dacs'), ne(parameters.cacheFixture, '')) }}:
+          - ${{ if ne(parameters.cacheFixture, '') }}:
               - task: AzureCLI@2
                 displayName: Apply Cache Test Fixture
                 inputs:

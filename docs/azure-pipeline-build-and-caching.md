@@ -248,7 +248,7 @@ applies the same strict trust policy used by GitHub Actions. An unpinned image,
 invalid signature, untrusted signer, or repository missing from the trust
 policy fails the corresponding architecture build.
 
-The Go scheduler and controller images compile Go in their own Dockerfiles.
+The Go controller image compiles Go in its own Dockerfile.
 
 ## Pipeline artifacts and registry objects
 
@@ -270,7 +270,7 @@ include architecture-specific image archives under `images/`.
 Every official build archives application images for protected public
 publication, including branch, tag, and scheduled builds. PR builds skip
 archive creation, upload, download, and assembly. Each architecture still
-pushes the six local images, including `runai-dacs-client` and `cache-setup`,
+pushes the five local images, including `runai-dacs-client` and `cache-setup`,
 directly to build-specific candidate tags:
 
 ```text

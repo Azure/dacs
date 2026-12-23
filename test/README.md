@@ -20,7 +20,7 @@ The test framework uses controller-runtime client for cluster interactions.
 
 The test framework will:
 1. Create the `cache-server` namespace
-2. Deploy cache-server if `INSTALL=true`, including NVMe prerequisites when `CACHE_SERVER_PREREQ_ENABLED=true`
+2. Deploy the controller and a Cache fixture if `INSTALL=true`, including NVMe prerequisites when `CACHE_SERVER_PREREQ_ENABLED=true`
 3. Verify all pods are ready
 4. Run test scenarios
 5. Collect support bundle on completion
@@ -29,9 +29,9 @@ The test framework will:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `INSTALL` | `false` | Install cache-server helm chart before tests |
+| `INSTALL` | `false` | Install the controller and a Cache fixture before tests |
 | `CACHE_SERVER_PREREQ_ENABLED` | `false` | Enable the bundled prerequisites when `INSTALL=true` |
-| `UNINSTALL` | `false` | Uninstall cache-server helm chart after tests |
+| `UNINSTALL` | `false` | Uninstall the controller chart after tests |
 | `SKIP_SUPPORT_BUNDLE` | `false` | Skip collecting support bundle after tests |
 | `DOCKER_REGISTRY` | - | Docker registry to pull images from |
 | `BUILD_NUMBER` | - | Image tag to use for cache-server images |
@@ -47,7 +47,7 @@ The test framework will:
 
 ## Workflows
 
-The new-controller Minikube job applies
+The Minikube job applies
 `src/subsystems/cache-controller/charts/dacs/examples/cache/minikube.yaml`
 after installing the controller. It defines two 4 GB servers without explicit
 CPU or memory limits. Cleanup deletes the Cache and waits for it before
@@ -64,11 +64,11 @@ admission dry-runs, apply once, and wait for the selected Cache to become Ready.
 The shared AKS template's `cacheFixture` parameter selects the manifest;
 an empty value skips fixture creation.
 
-For manual new-controller deployments, install the controller first and then
+For manual deployments, install the controller first and then
 apply a fixture separately:
 
 ```bash
-make deploy CONTROLLER=new
+make deploy
 kubectl apply -n cache-server \
   -f src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml
 kubectl wait -n cache-server \
@@ -158,10 +158,16 @@ make images load-images
 # Install helm charts (uses local image tags)
 make deploy
 
+# Create and wait for the Cache
+CACHE_FIXTURE=src/subsystems/cache-controller/charts/dacs/examples/cache/minikube.yaml
+kubectl apply -n cache-server -f "$CACHE_FIXTURE"
+kubectl wait -n cache-server -f "$CACHE_FIXTURE" --for=condition=Ready --timeout=10m
+
 # Run e2e tests (auto-detects minikube, excludes AKS-only tests)
 make test-e2e
 
 # Clean up
+kubectl delete -n cache-server -f "$CACHE_FIXTURE" --wait=true
 make undeploy
 make unprovision
 ```
@@ -178,13 +184,19 @@ az aks update -g $AKS_RESOURCE_GROUP -n ${AKS_RESOURCE_GROUP}-cluster --attach-a
 # Build and publish images
 DOCKER_REGISTRY=myacr.azurecr.io BUILD_NUMBER=v1.0.0 make images publish-images
 
-# Install cache-server with bundled NVMe prerequisites
+# Install the controller with bundled NVMe prerequisites
 DOCKER_REGISTRY=myacr.azurecr.io BUILD_NUMBER=v1.0.0 make deploy
+
+# Create and wait for the Cache
+CACHE_FIXTURE=src/subsystems/cache-controller/charts/dacs/examples/cache/dynamic.yaml
+kubectl apply -n cache-server -f "$CACHE_FIXTURE"
+kubectl wait -n cache-server -f "$CACHE_FIXTURE" --for=condition=Ready --timeout=10m
 
 # Run e2e tests (auto-detects AKS, runs all tests)
 make test-e2e
 
 # Clean up
+kubectl delete -n cache-server -f "$CACHE_FIXTURE" --wait=true
 make undeploy
 make unprovision
 ```
@@ -291,13 +303,19 @@ SEND_METRICS=true EVENTHUB_NAMESPACE=<namespace>.servicebus.windows.net \
 # Create AKS cluster with NVMe nodes (L16s_v3 recommended for perf)
 make provision TARGET=aks AKS_TEMPLATE=nvme-l16 AKS_LOCATION=westus2
 
-# Install prerequisites and cache-server
+# Install prerequisites and the controller
 DOCKER_REGISTRY=dacstest.azurecr.io BUILD_NUMBER=20251222.6 make deploy
+
+# Create and wait for the Cache
+CACHE_FIXTURE=src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml
+kubectl apply -n cache-server -f "$CACHE_FIXTURE"
+kubectl wait -n cache-server -f "$CACHE_FIXTURE" --for=condition=Ready --timeout=10m
 
 # Run performance tests
 DOCKER_REGISTRY=dacstest.azurecr.io BUILD_NUMBER=20251222.6 make test-e2e TEST_FILTER=perf EXTRA_TEST_ARGS="--data-size-gib=100 --cache-server-count=5 --num-threads=32"
 
 # Clean up
+kubectl delete -n cache-server -f "$CACHE_FIXTURE" --wait=true
 make undeploy
 make unprovision
 ```

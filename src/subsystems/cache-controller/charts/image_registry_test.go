@@ -49,8 +49,6 @@ func registryCharts(t *testing.T) []registryChart {
 			[]string{"manager.image", "manager.cacheServerImage", "cleanup.image"}, 2},
 		{prereq, []string{"cache-setup:1.0.0", "mcr.microsoft.com/azurelinux/base/core:3.0", "mcr.microsoft.com/oss/v2/kubernetes/kubectl:" + chartImageTag(t, prereq, "rolloutCheck", true)},
 			[]string{"nvmeRaidSetup.image", "pauseContainer.image", "rolloutCheck.image"}, 0},
-		{filepath.Join("..", "..", "..", "..", "helm", "cache-server"), []string{"acstor/dacs-scheduler:1.16.0", "acstor/dacs-server:1.16.0"},
-			[]string{"cacheServer.scheduler.image", "cacheServer.image"}, 0},
 	}
 }
 
@@ -349,7 +347,7 @@ func TestImageRegistryPackagedCharts(t *testing.T) {
 	}
 	for _, chart := range registryCharts(t) {
 		if filepath.Base(chart.path) == "dacs-prereq" {
-			continue // Prerequisites are also tested through their parent charts.
+			continue // Prerequisites are also tested through the parent chart.
 		}
 		t.Run(filepath.Base(chart.path), func(t *testing.T) {
 			packages, err := filepath.Glob(filepath.Join(staging, "dist", filepath.Base(chart.path)+"-[0-9]*.tgz"))
@@ -371,8 +369,6 @@ func TestImageRegistryPackagedCharts(t *testing.T) {
 					published = append(published, image)
 				} else {
 					repository := strings.Split(image, ":")[0]
-					repository = strings.ReplaceAll(repository, "acstor/dacs-scheduler", "dacs/cacheserver-scheduler")
-					repository = strings.ReplaceAll(repository, "acstor/dacs-server", "dacs/cache-server")
 					published = append(published, "registry.example.com/team/"+repository+":"+containerVersion)
 				}
 			}

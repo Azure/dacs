@@ -20,11 +20,11 @@ name: Build
 #
 #   compile --+--> images-cpp (matrix: cache-server, cache-test-client)
 #             +--> packages (Python wheel, Runai image, and Rust crate)
-#   images-go (matrix: scheduler, controller, cache-setup)   # no needs
+#   images-go (matrix: controller, cache-setup)   # no needs
 #
-# The two Go images compile Go from source inside their own Dockerfiles and do
-# not need the C++ build tree, so images-go has no `needs` and builds
-# concurrently with compile. Each image job uploads its own
+# The Go controller image compiles Go from source inside its own Dockerfile and,
+# like cache-setup, does not need the C++ build tree, so images-go has no
+# `needs` and builds concurrently with compile. Each image job uploads its own
 # dacs-image-<name>-<arch> tarball; the C++ images additionally reuse the
 # compiled build tree that compile publishes as dacs-build-tree-<arch> (so the
 # caller's test jobs can also run the prebuilt binaries without recompiling).
@@ -191,9 +191,6 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - name: cacheserver-scheduler
-            context: src/subsystems/storage/cache_server_scheduler
-            file: Docker/CacheServerScheduler.Dockerfile
           - name: cache-controller
             context: src/subsystems/cache-controller
             file: src/subsystems/cache-controller/Dockerfile

@@ -10,7 +10,6 @@ DACS (internally "dacs") is a high-performance distributed caching system for Ku
 |-----------|----------|----------|-------------|
 | **CacheServer** | C++ | `src/subsystems/storage/cache_server/` | Distributed cache server storing data on local NVMe/SSD |
 | **CacheClient** | C++ | `src/subsystems/storage/cache_client/` | Client library for cache communication |
-| **CacheServerScheduler** | C++ | `src/subsystems/storage/cache_server_scheduler/` | Custom Kubernetes scheduler for cache-aware pod placement |
 | **StorageIntercept** | C++ | `src/subsystems/storage/storage_intercept/` | Storage interception layer |
 | **Cache Controller** | Go | `src/subsystems/cache-controller/` | Kubernetes controller for cache CRDs |
 | **E2E/Perf Tests** | Go | `test/` | End-to-end and performance tests |
@@ -20,7 +19,7 @@ DACS (internally "dacs") is a high-performance distributed caching system for Ku
 ## Technology Stack
 
 ### Languages & Standards
-- **C++23** - Primary language for native components (cache server, client, scheduler)
+- **C++23** - Primary language for native components (cache server, client)
 - **Go 1.24+** - Kubernetes controller and test framework
 - **Python** - Integration tests and utilities
 - **Bash** - Build and deployment scripts
@@ -54,7 +53,6 @@ DACS (internally "dacs") is a high-performance distributed caching system for Ku
 │   ├── storage/             # Native C++ storage components
 │   │   ├── cache_server/
 │   │   ├── cache_client/
-│   │   ├── cache_server_scheduler/
 │   │   ├── storage_intercept/
 │   │   ├── common/
 │   │   ├── dacs_client/  # python client
@@ -63,7 +61,6 @@ DACS (internally "dacs") is a high-performance distributed caching system for Ku
 │   ├── cache-controller/    # Go Kubernetes controller
 │   └── common/native_lib/   # Shared C++ libraries
 ├── helm/
-│   ├── cache-server/        # Main deployment chart
 │   └── dacs-prereq/ # RAID setup daemonset
 ├── deploy/
 │   ├── template/            # Bicep templates for AKS
@@ -144,8 +141,8 @@ make unprovision                # Delete cluster (auto-detects type)
 
 ### Helm Deployment
 ```bash
-make deploy                     # Install cache-server helm charts
-make undeploy                   # Uninstall helm charts
+make deploy                     # Install dacs; apply a Cache separately
+make undeploy                   # Uninstall dacs after deleting Caches
 make load-images                # Load images into minikube
 ```
 
@@ -206,7 +203,7 @@ make load-images                # Load images into minikube
 | `test/test.mk` | Test execution targets |
 | `bldenv.sh` | Build environment container script |
 | `toolchain.cmake` | CMake toolchain configuration |
-| `helm/cache-server/values.yaml` | Helm chart defaults |
+| `src/subsystems/cache-controller/charts/dacs/values.yaml` | Helm chart defaults |
 
 ---
 
@@ -251,7 +248,7 @@ make unprovision
 ### Deployment Issues
 - Ensure NVMe devices available on nodes (for AKS NVMe templates)
 - Check RAID setup via `dacs-prereq` chart
-- Review scheduler logs for placement issues
+- Review controller logs for placement issues
 
 ---
 
@@ -272,4 +269,4 @@ make unprovision
 - [README.md](README.md) - Full developer setup guide
 - [deploy/README.md](deploy/README.md) - Deployment documentation
 - [test/README.md](test/README.md) - Testing documentation
-- [helm/cache-server/README.md](helm/cache-server/README.md) - Helm chart documentation
+- [dacs chart README](src/subsystems/cache-controller/charts/dacs/README.md) - Helm chart documentation

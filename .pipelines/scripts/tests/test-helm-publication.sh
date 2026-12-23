@@ -70,14 +70,44 @@ grep -Fq "example.azurecr.io/dacs/cache-server:${container_version}" <<<"${rende
 rendered_prereq="$(helm template test-release "${OUTPUT_DIR}/dacs-prereq-${chart_version}.tgz")"
 grep -Fq "example.azurecr.io/dacs/cache-setup:${container_version}" <<<"${rendered_prereq}"
 
-for chart in cache-server dacs; do
-    rendered_parent="$(helm template test-release "${OUTPUT_DIR}/${chart}-${chart_version}.tgz" \
-        --set cacheServerPrereq.enabled=true)"
-    grep -Fq "example.azurecr.io/dacs/cache-setup:${container_version}" <<<"${rendered_parent}"
-    grep -Fq "helm.sh/hook: post-install,post-upgrade" <<<"${rendered_parent}"
-done
+rendered_parent="$(helm template test-release "${dacs_package}" \
+    --set cacheServerPrereq.enabled=true)"
+grep -Fq "example.azurecr.io/dacs/cache-setup:${container_version}" <<<"${rendered_parent}"
+grep -Fq "helm.sh/hook: post-install,post-upgrade" <<<"${rendered_parent}"
 
 grep -Fq "CACHE_CONTROLLER_CHART_VERSION=${chart_version}" "${METADATA_FILE}"
 grep -Fq "APP_VERSION=$("${REPOSITORY_ROOT}/.pipelines/scripts/get-version.sh" source)" "${METADATA_FILE}"
+
+# Exercise the remote deploy defaults without an OCI registry or cluster.
+deploy_helm="${TEMP_DIR}/helm-deploy"
+cat >"${deploy_helm}" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[[ "$1 $2 $3" == "upgrade --install dacs" ]]
+[[ "$4" == "oci://example.azurecr.io/dacs/helmchart/dacs" ]]
+[[ "$5" == --version && "$6" == "${EXPECTED_CHART_VERSION}" ]]
+shift 6
+render_args=()
+while (($#)); do
+    case "$1" in
+        --namespace|--set|--set-string) render_args+=("$1" "$2"); shift 2 ;;
+        --timeout) shift 2 ;;
+        --create-namespace|--wait|--atomic) shift ;;
+        *) echo "Unexpected Helm argument: $1" >&2; exit 1 ;;
+    esac
+done
+helm template dacs "${DACS_CHART_PACKAGE}" "${render_args[@]}" >"${DEPLOY_RENDERED}"
+EOF
+chmod +x "${deploy_helm}"
+deploy_rendered="${TEMP_DIR}/deploy.yaml"
+EXPECTED_CHART_VERSION="${chart_version}" DACS_CHART_PACKAGE="${dacs_package}" \
+DEPLOY_RENDERED="${deploy_rendered}" \
+    make -C "${REPOSITORY_ROOT}" deploy CLUSTER_TYPE=aks acr_login= \
+    LOCALBIN="${TEMP_DIR}" HELM_BIN="${deploy_helm}" HELM_ARGS= \
+    DOCKER_REGISTRY=example.azurecr.io BUILD_NUMBER="${container_version}"
+for component in cache-controller cache-server cache-setup; do
+    grep -Eq "[\"[:space:]]example\.azurecr\.io/dacs/${component}:${container_version}([\"[:space:]]|$)" \
+        "${deploy_rendered}"
+done
 
 echo "Helm publication tests passed"

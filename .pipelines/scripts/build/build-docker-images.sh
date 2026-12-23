@@ -22,7 +22,6 @@ REPOSITORY_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$SCRIPT_DIR/build-cache.sh"
 DOCKER_DIR="$REPOSITORY_ROOT/Docker"
 CACHE_CONTROLLER_DIR="$REPOSITORY_ROOT/src/subsystems/cache-controller"
-SCHEDULER_DIR="$REPOSITORY_ROOT/src/subsystems/storage/cache_server_scheduler"
 BUILD_ARCH="${BUILD_ARCH:-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}"
 ENABLE_REGISTRY_BUILD_CACHE="${ENABLE_REGISTRY_BUILD_CACHE:-false}"
 BUILDKIT_IMAGE="${BUILDKIT_IMAGE:-mcr.microsoft.com/oss/v2/moby/buildkit:v0.31.0@sha256:fe54b035f7e18247c19d74adfaae42f62f44dca1fd00ae35b795a662a6126d67}"
@@ -32,10 +31,8 @@ if [[ "${USE_AZURE_CFS:-false}" == "true" && -z "$UBUNTU_ARCHIVE_MIRROR" ]]; the
     UBUNTU_ARCHIVE_MIRROR="http://azure.archive.ubuntu.com/ubuntu"
 fi
 
-for context_dir in "$SCHEDULER_DIR" "$CACHE_CONTROLLER_DIR"; do
-    cp "$REPOSITORY_ROOT/LICENSE" "$context_dir/LICENSE"
-    cp "$REPOSITORY_ROOT/NOTICE.txt" "$context_dir/NOTICE.txt"
-done
+cp "$REPOSITORY_ROOT/LICENSE" "$CACHE_CONTROLLER_DIR/LICENSE"
+cp "$REPOSITORY_ROOT/NOTICE.txt" "$CACHE_CONTROLLER_DIR/NOTICE.txt"
 
 # Load configuration from k8s config file
 CONFIG_FILE="$REPOSITORY_ROOT/scripts/k8s/config/local.config"
@@ -48,7 +45,6 @@ fi
 # Image names (from config or defaults)
 CACHESERVER_IMAGE="${CACHE_SERVER_IMAGE:-cache-server:local}"
 CACHECLIENT_IMAGE="${CACHE_CLIENT_IMAGE:-cache-test-client:local}"
-CACHESERVER_SCHEDULER_IMAGE="${CACHE_SERVER_SCHEDULER_IMAGE:-cacheserver-scheduler:local}"
 CACHECONTROLLER_IMAGE="${CACHE_CONTROLLER_IMAGE:-cache-controller:local}"
 RUNAI_DACS_CLIENT_IMAGE="${RUNAI_DACS_CLIENT_IMAGE:-runai-dacs-client:local}"
 CACHE_SETUP_IMAGE="${CACHE_SETUP_IMAGE:-cache-setup:local}"
@@ -57,7 +53,6 @@ echo "Building Docker images..."
 echo "Docker directory: $DOCKER_DIR"
 echo "Cache Server Image: $CACHESERVER_IMAGE"
 echo "Cache Client Image: $CACHECLIENT_IMAGE"
-echo "Cache Server Scheduler Image: $CACHESERVER_SCHEDULER_IMAGE"
 echo "Cache Controller Image: $CACHECONTROLLER_IMAGE"
 echo "Runai DACS Client Image: $RUNAI_DACS_CLIENT_IMAGE"
 echo "Cache Setup Image: $CACHE_SETUP_IMAGE"
@@ -165,13 +160,6 @@ build_cpp_image \
     &
 PID_RUNAI_CLIENT=$!
 
-# Build Go images in parallel
-docker build \
-    -f CacheServerScheduler.Dockerfile \
-    -t "$CACHESERVER_SCHEDULER_IMAGE" \
-    "$REPOSITORY_ROOT/src/subsystems/storage/cache_server_scheduler" &
-PID_SCHEDULER=$!
-
 docker build -f CacheSetup.Dockerfile -t "$CACHE_SETUP_IMAGE" . &
 PID_CACHE_SETUP=$!
 
@@ -182,7 +170,6 @@ PID_CONTROLLER=$!
 wait $PID_SERVER || { echo "CacheServer build failed"; exit 1; }
 wait $PID_CLIENT || { echo "CacheClient build failed"; exit 1; }
 wait "$PID_RUNAI_CLIENT" || { echo "Runai DACS client build failed"; exit 1; }
-wait $PID_SCHEDULER || { echo "CacheServerScheduler build failed"; exit 1; }
 wait "$PID_CACHE_SETUP" || { echo "Cache setup image build failed"; exit 1; }
 wait $PID_CONTROLLER || { echo "CacheController build failed"; exit 1; }
 

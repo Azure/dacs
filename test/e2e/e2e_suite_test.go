@@ -45,10 +45,7 @@ var (
 	// k8sClient is the controller-runtime client for interacting with the cluster.
 	k8sClient client.Client
 
-	// cacheName is the cache name for the current deployment, detected at
-	// suite startup. When the new controller is present the cache is named
-	// after the Cache CR (e.g. "cache-sample"); otherwise it falls back to
-	// the legacy "cacheserver" name.
+	// cacheName is the name of the Cache resource, detected at suite startup.
 	cacheName string
 
 	// defaultKubeConfigPath is the default path to the kubeconfig file.
@@ -102,9 +99,9 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {
+	common.Setup(ctx, k8sClient, namespace)
 	cacheName = common.GetCacheName(ctx, k8sClient, namespace)
 	log.Info("Detected cache name", "cacheName", cacheName)
-	common.Setup(ctx, k8sClient, namespace)
 })
 
 var _ = AfterSuite(func(ctx context.Context) {

@@ -50,12 +50,12 @@ When bundled, set these under `cacheServerPrereq`, for example
 `cacheServerPrereq.rolloutCheck.image.registry`.
 See [custom image registry configuration](../../docs/custom-image-registries.md).
 
-Both parent charts bundle this chart as an optional dependency, disabled by
+The `dacs` chart bundles this chart as an optional dependency, disabled by
 default. Enable it when the release should prepare NVMe storage:
 
 ```bash
-helm dependency build ./helm/cache-server
-helm upgrade --install cache-server ./helm/cache-server \
+helm dependency build ./src/subsystems/cache-controller/charts/dacs
+helm upgrade --install dacs ./src/subsystems/cache-controller/charts/dacs \
   --namespace cache-server --create-namespace \
   --set cacheServerPrereq.enabled=true \
   --set cacheServerPrereq.nvmeRaidSetup.image.repository="<registry>/dacs/cache-setup" \
@@ -63,14 +63,14 @@ helm upgrade --install cache-server ./helm/cache-server \
   --atomic --timeout 15m
 ```
 
-For the controller chart, use
+From a source checkout, you can instead use
 `make helm-dacs-install CACHE_SERVER_PREREQ_ENABLED=true`. Wait for storage
 preparation to succeed before creating Cache resources in a separate operation.
 The rollout hook runs at the end of the release and does not block workloads
 created in the same operation. Minikube leaves prerequisites disabled.
 
 The chart is also published independently and can be installed directly with
-`make helm-prereq-install`. Published parent charts contain the build registry's
+`make helm-prereq-install`. The published parent chart contains the build registry's
 `dacs/cache-setup` image and stamp the bundled chart's `appVersion` with the
 matching container version.
 
@@ -221,7 +221,7 @@ array, enabling a unified fast-path mount.
 Uninstall the parent release to remove its bundled prerequisite resources:
 
 ```bash
-helm uninstall cache-server --namespace cache-server
+helm uninstall dacs --namespace cache-server
 ```
 
 For a directly installed prerequisite release:

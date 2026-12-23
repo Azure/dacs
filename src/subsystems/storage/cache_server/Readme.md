@@ -68,8 +68,7 @@ When unset or false, termination signals retain the previous immediate-terminati
 For controller-managed CacheServer pods, set `cacheServerGracefulShutdownEnabled: true`
 in the controller configuration or set
 `CACHE_CONTROLLER_CACHESERVERGRACEFULSHUTDOWNENABLED=true` on the controller deployment.
-For the standalone Helm chart, set `cacheServer.gracefulShutdownEnabled=true`.
-Both deployment paths default to false; enabling the setting rolls the CacheServer pods,
+Enabling the setting rolls the CacheServer pods,
 uses `exec` to deliver signals directly to the server, and raises termination grace from
 10 to 20 seconds. Enable only on selected staging clusters until validated.
 

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Shared with the prerequisite and legacy cache-server charts.
+# Shared with the prerequisite chart.
 global:
   # Target host[:port] and optional project prefix, without a scheme.
   registry: dacstest.azurecr.io

@@ -16,9 +16,7 @@
 
 set -e
 
-# Run each module in plain module mode. The repo-root go.work excludes the
-# scheduler, so `go tool cover` (run outside `make`) fails for it in workspace
-# mode; cache-controller is self-contained and equally happy in module mode.
+# Run the controller tests in plain module mode.
 export GOWORK=off
 
 # Optional test pattern (e.g., TestScheduler, TestReconcile)
@@ -30,7 +28,6 @@ BASE_DIR="$(pwd)"
 
 # Go project directories to test
 GO_PROJECTS=(
-    "src/subsystems/storage/cache_server_scheduler"
     "src/subsystems/cache-controller"
 )
 
@@ -63,5 +60,5 @@ for project in "${GO_PROJECTS[@]}"; do
 done
 
 cd "$BASE_DIR/test"
-echo "Running unit tests in test/pkg/aks..."
-go test -v -run "$TEST_PATTERN" ./pkg/aks
+echo "Running unit tests in test/pkg/..."
+go test -v -run "$TEST_PATTERN" ./pkg/...

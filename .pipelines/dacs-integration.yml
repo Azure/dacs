@@ -129,13 +129,6 @@ parameters:
     displayName: 'Scenario: Cache Modes (comma-separated)'
     type: string
     default: no_cache,cold_cache,warm_cache
-  - name: helmChart
-    displayName: Helm Chart
-    type: string
-    default: dacs
-    values:
-      - dacs
-      - cache-server
 
 variables:
   - group: dacs-integration-telemetry
@@ -186,13 +179,9 @@ extends:
           testOutputFile: test-perf.xml
           resourcePrefix: aks-perf-test
           aksTemplate: ${{ parameters.perfAksTemplate }}
-          helmChart: ${{ parameters.helmChart }}
-          ${{ if eq(parameters.helmChart, 'dacs') }}:
-            helmArgs: --values src/subsystems/cache-controller/charts/dacs/perf-values.yaml
-            cacheFixture: src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml
-            cacheStaticServers: ${{ parameters.cacheServerCount }}
-          ${{ else }}:
-            helmArgs: --values helm/cache-server/perf-values.yaml --set cacheServer.numServers=${{ parameters.cacheServerCount }}
+          helmArgs: --values src/subsystems/cache-controller/charts/dacs/perf-values.yaml
+          cacheFixture: src/subsystems/cache-controller/charts/dacs/examples/cache/static.yaml
+          cacheStaticServers: ${{ parameters.cacheServerCount }}
           extraTestArgs: >-
             --data-size-gib=${{ parameters.dataSizeGiB }} --cache-server-count=${{ parameters.cacheServerCount }}
             --checksum-algorithm=${{ parameters.checksumAlgorithm }} --num-threads=${{ parameters.numThreads }}

@@ -56,7 +56,7 @@ cache miss, the storage interception path can read supported remote storage and
 populate the cache.
 
 The Kubernetes cache controller creates and reconciles cache workloads from a
-`Cache` custom resource. The CacheServer scheduler places host-storage cache
+`Cache` custom resource. Its integrated scheduler places host-storage cache
 pods on suitable nodes. These management components are not in the data
 transfer path.
 
@@ -72,9 +72,7 @@ Application
 
 Kubernetes API
     |
-    +-- Cache controller
-    |
-    +-- CacheServer scheduler
+    +-- Cache controller (includes the CacheServer scheduler)
 ```
 
 See [Architecture](docs/architecture.md) for the detailed request flow.
@@ -94,7 +92,6 @@ See [Architecture](docs/architecture.md) for the detailed request flow.
 | Run tests | [Testing](test/README.md) |
 | Understand artifact versions and releases | [Versioning and releases](VERSIONING.md) |
 | Use deployment tooling | [Deployment workflows](deploy/README.md) |
-| Configure the CacheServer chart | [CacheServer Helm chart](helm/cache-server/README.md) |
 | Configure the controller and `Cache` resource | [Cache controller Helm chart](src/subsystems/cache-controller/charts/dacs/README.md) |
 | Understand controller scaling | [Cache controller scaling](src/subsystems/cache-controller/docs/controller/scaling.md) |
 | Use the Python client | [DACS Python client](src/subsystems/storage/dacs_client/README.md) |

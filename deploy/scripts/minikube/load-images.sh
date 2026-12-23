@@ -28,7 +28,6 @@ fi
 
 CACHE_SERVER_IMAGE="${CACHE_SERVER_IMAGE:-cache-server:local}"
 CACHE_CLIENT_IMAGE="${CACHE_CLIENT_IMAGE:-cache-test-client:local}"
-CACHE_SERVER_SCHEDULER_IMAGE="${CACHE_SERVER_SCHEDULER_IMAGE:-cacheserver-scheduler:local}"
 CACHE_CONTROLLER_IMAGE="${CACHE_CONTROLLER_IMAGE:-cache-controller:local}"
 AZURE_LINUX_IMAGE="mcr.microsoft.com/azurelinux/base/core:3.0"
 KUBECTL_IMAGE="mcr.microsoft.com/oss/v2/kubernetes/kubectl:v1.35.1"
@@ -44,7 +43,6 @@ wait
 echo "Loading images into Minikube..."
 minikube image load "$CACHE_SERVER_IMAGE" &
 minikube image load "$CACHE_CLIENT_IMAGE" &
-minikube image load "$CACHE_SERVER_SCHEDULER_IMAGE" &
 minikube image load "$CACHE_CONTROLLER_IMAGE" &
 minikube image load "$AZURE_LINUX_IMAGE" &
 minikube image load "$KUBECTL_IMAGE" &
