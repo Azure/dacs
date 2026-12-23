@@ -394,8 +394,8 @@ class ContentHandler
             /*[in]*/ const std::string& remotePath);
 
     private:
-        // file fd allocated range (min/max) we use internally
-        static constexpr int                                         FD_VALUE_START = 90000;
+        // Start above the common Linux fd limit; this does not reserve the range from the OS.
+        static constexpr int                                         FD_VALUE_START = 1048576;
         static constexpr int                                         FD_VALUE_RANGE = 100000;
 
         // Need to store the error string in a thread local variable
@@ -403,6 +403,7 @@ class ContentHandler
         static thread_local std::string                              m_threadLocalLastError;
 
         bool                                                         m_bForkHandlersSetup;
+        int                                                          m_nextFd = FD_VALUE_START;
 
         std::vector<std::unique_ptr<MountInfo>>                      m_vecMountInfo;
 
