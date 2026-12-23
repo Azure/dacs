@@ -369,7 +369,7 @@ $(HELM_BIN): $(LOCALBIN)
 
 .PHONY: kubelogin
 kubelogin: $(KUBELOGIN) ## Download kubelogin locally if necessary.
-$(KUBELOGIN): $(LOCALBIN)
+$(KUBELOGIN): | $(LOCALBIN)
 	@set -eu; \
 	tmpdir=$$(mktemp -d); \
 	trap 'rm -f "$$tmpdir/kubectl"; rmdir "$$tmpdir"' EXIT; \
