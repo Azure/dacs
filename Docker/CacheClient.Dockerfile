@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Build blobfuse2 with the distributed_cache component from a pinned public commit.
-FROM mcr.microsoft.com/oss/go/microsoft/golang:1.26@sha256:737a087b06020b14076f26436ad0a4677a3f87714606b02a9745f35bf59f1f8a AS blobfuse2-builder
+FROM mcr.microsoft.com/oss/go/microsoft/golang:1.26@sha256:8d015e0c47442166ffec097a65b72851593dfcf081818ee61ec51fe7f30ecd13 AS blobfuse2-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git ca-certificates libfuse3-dev pkg-config build-essential && \
     rm -rf /var/lib/apt/lists/*
