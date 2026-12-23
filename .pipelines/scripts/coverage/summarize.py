@@ -44,6 +44,18 @@ LANGUAGES = (
     ("python", "Python"),
 )
 LCOV_SUFFIXES = (".lcov", ".info")
+SOURCE_SUFFIXES = {
+    "C++": (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"),
+    "Rust": (".rs",),
+    "Go": (".go",),
+    "Python": (".py",),
+}
+# Test and generated sources are excluded from collection, so they are never expected to
+# have coverage data. Keep in sync with the native -ignore-filename-regex.
+UNMEASURED_EXCLUDE = re.compile(
+    r"(^|/)(dependency|_deps|tests?|stress_tests|unittest|\.tests)/"
+    r"|\.pb\.(cc|h)$|Test[^/]*\.(cpp|h)$|_test\.go$|(^|/)test_[^/]*\.py$|_test\.py$"
+)
 
 # A coverage map is {repository-relative path: {line number: hit count}}.
 
@@ -159,6 +171,12 @@ def cell(covered, total):
     return f"{percent(covered, total)} ({covered:,}/{total:,})" if total else "n/a"
 
 
+def expects_coverage(path, languages):
+    """Whether a changed file is a non-test source file of a language with reports."""
+    suffixes = tuple(s for language in languages for s in SOURCE_SUFFIXES.get(language, ()))
+    return path.endswith(suffixes) and not UNMEASURED_EXCLUDE.search(path)
+
+
 def changed_lines(repo_root, base):
     """Returns {path: set of added/modified line numbers} for base..HEAD."""
     diff = subprocess.run(
@@ -219,9 +237,12 @@ def render(reports, labels, diff, args):
                     for line, hits in lines.items():
                         merge_line(merged, path, line, hits)
         rows = []
+        unmeasured = []
         for path in sorted(diff):
             lines = merged.get(path)
             if not lines:
+                if expects_coverage(path, languages):
+                    unmeasured.append(path)
                 continue
             covered, total = totals({path: lines})
             instrumented = [line for line in diff[path] if line in lines]
@@ -252,6 +273,17 @@ def render(reports, labels, diff, args):
             if len(rows) > args.max_files:
                 out.append("")
                 out.append(f"{len(rows) - args.max_files} more file(s) not shown.")
+        if unmeasured:
+            # Listed separately so an unmeasured file can't look like full coverage.
+            out.append("")
+            out.append(
+                f"{len(unmeasured)} changed source file(s) have no coverage data "
+                "and are not counted in changed-line coverage:"
+            )
+            out.append("")
+            out.extend(f"- `{path}`" for path in unmeasured[: args.max_files])
+            if len(unmeasured) > args.max_files:
+                out.append(f"- {len(unmeasured) - args.max_files} more file(s) not shown.")
         out.append("")
         out.append(
             "Merged across columns: a line counts as covered if any run executed it."

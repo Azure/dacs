@@ -270,6 +270,8 @@ the raw reports as the `coverage-<arch>` artifact (14-day retention). For pull
 requests from branches of this repository, the `coverage-report` job merges
 both architectures, adds coverage of the lines the pull request changes, and
 creates or updates a single PR comment marked `<!-- dacs-coverage-report -->`.
+Changed non-test source files with no coverage data are listed separately and
+are not counted in the changed-line percentage.
 Only that job has `pull-requests: write`. Fork pull requests get a read-only
 token, so the job is skipped for them; the job summaries and artifacts are
 still available.
