@@ -11,37 +11,11 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-#include "BlobAuthorizationRetry.h"
 #include "StorageInterceptConfig.h"
 #include "StorageInterceptConstants.h"
 #include "TestBase.h"
 
 #include "gtest/gtest.h"
-//---------------------------------------------------------------------------------------------------------------------
-TEST(BlobAuthorizationRetryTest, RetriesOnlyAuthorizationPermissionMismatchWithRefreshableCredential)
-{
-    EXPECT_TRUE(blobauthretry::ShouldRetry(
-        403, "AuthorizationPermissionMismatch", true, 1, 3));
-    EXPECT_TRUE(blobauthretry::ShouldRetry(
-        403, "AuthorizationPermissionMismatch", true, 2, 3));
-
-    EXPECT_FALSE(blobauthretry::ShouldRetry(
-        403, "AuthorizationPermissionMismatch", false, 1, 3));
-    EXPECT_FALSE(blobauthretry::ShouldRetry(
-        403, "AuthenticationFailed", true, 1, 3));
-    EXPECT_FALSE(blobauthretry::ShouldRetry(
-        403, "AccountIsDisabled", true, 1, 3));
-    EXPECT_FALSE(blobauthretry::ShouldRetry(
-        401, "AuthorizationPermissionMismatch", true, 1, 3));
-}
-//---------------------------------------------------------------------------------------------------------------------
-TEST(BlobAuthorizationRetryTest, StopsAtConfiguredAttemptLimit)
-{
-    EXPECT_FALSE(blobauthretry::ShouldRetry(
-        403, "AuthorizationPermissionMismatch", true, 3, 3));
-    EXPECT_FALSE(blobauthretry::ShouldRetry(
-        403, "AuthorizationPermissionMismatch", true, 1, 1));
-}
 //---------------------------------------------------------------------------------------------------------------------
 class BlobAuthorizationRetryConfigTest : public TestBase
 {

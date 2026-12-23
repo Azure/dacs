@@ -32,18 +32,6 @@ inline bool IsAuthorizationPermissionMismatch(int statusCode, std::string_view e
     return statusCode == 403 && errorCode == "AuthorizationPermissionMismatch";
 }
 
-inline bool ShouldRetry(
-    int statusCode,
-    std::string_view errorCode,
-    bool hasRefreshableCredential,
-    uint32_t attempt,
-    uint32_t maxAttempts)
-{
-    return hasRefreshableCredential
-        && IsAuthorizationPermissionMismatch(statusCode, errorCode)
-        && attempt < maxAttempts;
-}
-
 class AuthorizationRetryPolicy final : public Azure::Core::Http::Policies::HttpPolicy
 {
 public:
@@ -104,7 +92,7 @@ public:
                             "method={} host={} path={} attempts={} elapsedSinceFirstDenialMs={} lastDeniedRequestId={}",
                             request.GetMethod().ToString(), host, path, attempt, elapsed, lastDeniedRequestId);
                     }
-                    else
+                    else if (denied)
                     {
                         LOG_ERROR("SdkBlobClient AuthorizationPermissionMismatch retry ended without recovery. "
                             "method={} host={} path={} attempts={} status={} elapsedSinceFirstDenialMs={} lastDeniedRequestId={}",
