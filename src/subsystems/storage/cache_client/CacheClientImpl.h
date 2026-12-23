@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <stdint.h>
 #include <string>
 
@@ -52,6 +53,9 @@ class CacheClientImpl
         /*[inopt]*/ const std::size_t nMaxBufferSizeBytes = MAX_BUFFER_SIZE_BYTES,
         /*[inopt]*/ const int nSocketSndbufSize = DEFAULT_SOCKET_BUF_SIZE,
         /*[inopt]*/ const int nSocketRcvbufSize = DEFAULT_SOCKET_BUF_SIZE);
+
+    // Waits for active operations before releasing resources.
+    CacheClientStatus Shutdown();
 
     CacheClientStatus Upload(
         /*[in]*/ const char* strCacheKey,
@@ -93,7 +97,7 @@ class CacheClientImpl
     static constexpr ChecksumAlgorithm DEFAULT_CHECKSUM_ALGORITHM = ChecksumAlgorithm::XXHASH32;
     
     std::atomic<bool> m_bInitialized;
-    std::mutex m_mtxInitialization;
+    std::shared_mutex m_clientMutex;
     bool m_bEnableIB;
     bool m_bEnableCalculateChecksum;
     bool m_bEnableValidateChecksum;

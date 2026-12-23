@@ -81,7 +81,7 @@ CacheClientStatus CacheClientImpl::Initialize(
     /*[inopt]*/ const int nSocketSndbufSize,
     /*[inopt]*/ const int nSocketRcvbufSize)
 {
-    std::lock_guard<std::mutex> lock(m_mtxInitialization);
+    std::unique_lock lock(m_clientMutex);
 
     if(m_bInitialized)
     {
@@ -220,6 +220,14 @@ CacheClientStatus CacheClientImpl::Initialize(
     return CacheClientStatus::SUCCESS;
 }
 //---------------------------------------------------------------------------------------------------------------------
+CacheClientStatus CacheClientImpl::Shutdown()
+{
+    std::unique_lock lock(m_clientMutex);
+    m_bInitialized = false;
+    m_spConnectionManager.reset();
+    return CacheClientStatus::SUCCESS;
+}
+//---------------------------------------------------------------------------------------------------------------------
 CacheClientStatus CacheClientImpl::Upload(
     /*[in]*/ const char* strCacheKey,
     /*[in]*/ const void* pBuffer,
@@ -231,6 +239,7 @@ CacheClientStatus CacheClientImpl::Upload(
     /*[inopt]*/ bool bIgnoreLock,
     /*[inopt]*/ const char* strCorrelationId)
 {
+    std::shared_lock lock(m_clientMutex);
     std::string strRandId;
     if(strCorrelationId == nullptr)
     {
@@ -500,6 +509,7 @@ CacheClientStatus CacheClientImpl::Download(
     /*[inopt]*/ bool bEnableLock,
     /*[inopt]*/ const char* strCorrelationId)
 {
+    std::shared_lock lock(m_clientMutex);
     std::string strRandId;
     if(strCorrelationId == nullptr || *strCorrelationId == '\0')
     {
@@ -821,6 +831,7 @@ CacheClientStatus CacheClientImpl::Download(
 CacheClientStatus CacheClientImpl::DeleteGroup(/*[in]*/ const char* groupID,
                                                /*[inopt]*/ const char* strCorrelationId)
 {
+    std::shared_lock lock(m_clientMutex);
     std::string strRandId;
     if(strCorrelationId == nullptr)
     {
@@ -967,6 +978,7 @@ CacheClientStatus CacheClientImpl::GetLastAccessTimeDistribution(
     /*[out]*/ LastAccessTimeDistribution* pLastAccessTimeDistribution,
     /*[inopt]*/ const char* strCorrelationId)
 {
+    std::shared_lock lock(m_clientMutex);
     std::string strRandId;
     if(strCorrelationId == nullptr)
     {
@@ -1110,6 +1122,7 @@ CacheClientStatus CacheClientImpl::GetLastAccessTimeDistribution(
 CacheClientStatus CacheClientImpl::DeleteByLastAccessTime(/*[in]*/ const char* lastAccessTime,
                                                /*[inopt]*/ const char* strCorrelationId)
 {
+    std::shared_lock lock(m_clientMutex);
     std::string strRandId;
     if(strCorrelationId == nullptr)
     {

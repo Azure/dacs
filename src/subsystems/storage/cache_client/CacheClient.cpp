@@ -90,6 +90,11 @@ extern "C" CacheClientStatus Initialize(
                                          checksumMetadataPolicy);
 }
 //---------------------------------------------------------------------------------------------------------------------
+extern "C" CacheClientStatus Shutdown()
+{
+    return GetImplInstance()->Shutdown();
+}
+//---------------------------------------------------------------------------------------------------------------------
 extern "C" CacheClientStatus Upload(
     /*[in]*/ const char* strCacheKey,
     /*[in]*/ const void* pBuffer,
@@ -111,6 +116,17 @@ extern "C" CacheClientStatus Download(
     /*[inopt]*/ const char* strEncryptionKey)
 {
     return GetImplInstance()->Download(strCacheKey, pBuffer, nLength, pMetadata, strEncryptionKey);
+}
+//---------------------------------------------------------------------------------------------------------------------
+extern "C" CacheClientStatus DownloadWithOffset(
+    /*[in]*/ const char* strCacheKey,
+    /*[out]*/ void* pBuffer,
+    /*[inout]*/ uint64_t* nLength,
+    /*[outopt]*/ Metadata* pMetadata,
+    /*[inopt]*/ const char* strEncryptionKey,
+    /*[in]*/ uint64_t nStartOffset)
+{
+    return GetImplInstance()->Download(strCacheKey, pBuffer, nLength, pMetadata, strEncryptionKey, nStartOffset);
 }
 //---------------------------------------------------------------------------------------------------------------------
 extern "C" CacheClientStatus DeleteGroup(/*[in]*/ const char* strGroupId)
