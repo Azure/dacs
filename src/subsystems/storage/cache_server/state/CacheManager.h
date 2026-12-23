@@ -36,6 +36,7 @@ class CacheManager
     // Friends for testing
     FRIEND_TEST(CacheManagerTest, TakeAndLoadSnapshot);
     FRIEND_TEST(CacheManagerTest, RembemberPendingGroupIdDeletionAfterSnapshotLoad);
+    FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyDeletesFilesOfExpiredEntries);
     FRIEND_TEST(CacheManagerTest, TestParseTimeIntervalString);
     FRIEND_TEST(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval);
     FRIEND_TEST(CacheManagerTest, DuplicateUploadCannotReplaceCommittedFile);

@@ -621,14 +621,22 @@ void CacheManager::ScanForSnapshotConsistency(const Snapshot& snapshot)
         closedir(dir);
         LOG_INFO("Found {} files on disk for bucket: {}", filesOnDisk.size(), bucket);
 
-        // Get all non-zero size files for this bucket in the snapshot
+        // Get all non-zero size files for this bucket in the snapshot that are in the cache index.
+        // Entries that expired before the snapshot was loaded are not in the index, so nothing else would
+        // delete their files, and a file left on disk makes every new upload of its key fail with FILE_EXISTS.
         unordered_set<string> filesInSnapshot;
         const SnapshotBucket& snapshotBucket = snapshot.buckets(bucket);
-        for (int fileIndex = 0; fileIndex < snapshotBucket.entries_size(); fileIndex++)
         {
-            if (snapshotBucket.entries(fileIndex).filesize() > 0)
+            lock_guard cacheLock(m_vCacheInfoMapMutex[bucketIndex]);
+            for (int fileIndex = 0; fileIndex < snapshotBucket.entries_size(); fileIndex++)
             {
-                filesInSnapshot.insert(FileNameEncode(snapshotBucket.entries(fileIndex).filename()));
+                const auto& snapshotEntry = snapshotBucket.entries(fileIndex);
+                auto iter = m_vCacheInfoMap[bucketIndex].find(snapshotEntry.filename());
+                if (snapshotEntry.filesize() > 0 && iter != m_vCacheInfoMap[bucketIndex].end() &&
+                    iter->second.m_status == CacheStatus::COMPLETED)
+                {
+                    filesInSnapshot.insert(FileNameEncode(snapshotEntry.filename()));
+                }
             }
         }
 
