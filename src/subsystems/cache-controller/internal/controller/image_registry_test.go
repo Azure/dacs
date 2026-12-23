@@ -78,20 +78,24 @@ func TestReconcileImageRegistry(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cache).Build()
 	r := &CacheReconciler{Client: c, Scheme: scheme}
 
-	// Reconcile the same Cache repeatedly: upgrades must replace both the
-	// image and credentials, and removing the setting must remove old secrets.
+	// Reconcile repeatedly to cover default upgrades, per-Cache overrides and removal.
 	for _, tc := range []struct {
-		image   string
-		secrets []string
+		name     string
+		image    string
+		override string
+		secrets  []string
 	}{
-		{"mirror.azurecr.cn/cache-server:release", []string{"china-acr"}},
-		{"harbor.example:8443/project/cache-server:release", []string{"harbor", "backup"}},
-		{"cache-server:local", nil},
+		{"default", "mirror.azurecr.cn/cache-server:release", "", []string{"china-acr"}},
+		{"default update", "harbor.example:8443/project/cache-server:release", "", []string{"harbor", "backup"}},
+		{"override", "cache-server:local", "private.example:8443/cache-server:pinned", []string{"harbor"}},
+		{"default update with override", "cache-server:new-default", "private.example:8443/cache-server:pinned", nil},
+		{"override removal", "cache-server:new-default", "", nil},
 	} {
-		t.Run(tc.image, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			cfg.CacheServerImage = tc.image
 			cfg.ImagePullSecrets = tc.secrets
 			cfg.ImagePullPolicy = corev1.PullIfNotPresent
+			cache.Spec.ImageOverride = tc.override
 			if err := r.reconcileStatefulSet(ctx, cache, 1); err != nil {
 				t.Fatal(err)
 			}
@@ -103,8 +107,12 @@ func TestReconcileImageRegistry(t *testing.T) {
 			if !reflect.DeepEqual(pod.Tolerations, cache.Spec.Tolerations) {
 				t.Fatalf("registry reconciliation changed tolerations: got %v, want %v", pod.Tolerations, cache.Spec.Tolerations)
 			}
-			if pod.Containers[0].Image != tc.image {
-				t.Fatalf("image = %q, want %q", pod.Containers[0].Image, tc.image)
+			wantImage := tc.override
+			if wantImage == "" {
+				wantImage = tc.image
+			}
+			if pod.Containers[0].Image != wantImage {
+				t.Fatalf("image = %q, want %q", pod.Containers[0].Image, wantImage)
 			}
 			var names []string
 			for _, secret := range pod.ImagePullSecrets {
@@ -114,5 +122,22 @@ func TestReconcileImageRegistry(t *testing.T) {
 				t.Fatalf("pull secrets = %v, want %v", names, tc.secrets)
 			}
 		})
+	}
+}
+
+// TestRenderTemplate_ImageCannotInjectPodFields verifies that image values stay strings.
+// An embedded newline must not turn nodeName into a separate Pod setting.
+func TestRenderTemplate_ImageCannotInjectPodFields(t *testing.T) {
+	values := baseRenderValues()
+	values.Image = "cache-server:tag\n      nodeName: unexpected-node"
+	var sts appsv1.StatefulSet
+	if err := renderTemplateInto("templates/cacheserver-app.yaml", values, &sts); err != nil {
+		t.Fatal(err)
+	}
+	if got := sts.Spec.Template.Spec.Containers[0].Image; got != values.Image {
+		t.Fatalf("image = %q, want %q", got, values.Image)
+	}
+	if got := sts.Spec.Template.Spec.NodeName; got != "" {
+		t.Fatalf("image unexpectedly set nodeName to %q", got)
 	}
 }

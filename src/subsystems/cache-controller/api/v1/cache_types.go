@@ -160,6 +160,10 @@ type CacheSpec struct {
 	// +kubebuilder:validation:Minimum=4
 	ServerThreads int32 `json:"serverThreads"`
 
+	// Override the controller-managed cache server image with a custom image.
+	// +optional
+	ImageOverride string `json:"imageOverride,omitempty"`
+
 	// Environment variables for the cache server container.
 	// Variables with the same name replace the controller defaults.
 	// Environment variable names must start with STORAGE_ or CACHESERVER_.
