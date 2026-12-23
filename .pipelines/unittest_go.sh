@@ -26,6 +26,12 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd $DIR/..
 BASE_DIR="$(pwd)"
 
+# Optional: convert each module's cover.out to repository-relative Cobertura XML.
+if [ -n "${COVERAGE_DIR:-}" ]; then
+    mkdir -p "$COVERAGE_DIR/go"
+    COVERAGE_OUTPUT="$(realpath "$COVERAGE_DIR/go")"
+fi
+
 # Go project directories to test
 GO_PROJECTS=(
     "src/subsystems/cache-controller"
@@ -40,6 +46,9 @@ for project in "${GO_PROJECTS[@]}"; do
     fi
     
     cd "$PROJECT_PATH"
+    if [ -n "${COVERAGE_DIR:-}" ]; then
+        rm -f cover.out
+    fi
     echo "Running make test in $project..."
     if [ -n "$TEST_PATTERN" ]; then
         make test TEST_PATTERN="$TEST_PATTERN"
@@ -56,6 +65,23 @@ for project in "${GO_PROJECTS[@]}"; do
         else
             echo "Code coverage $coverage% meets the minimum required $min_coverage%."
         fi
+    fi
+
+    if [ -n "${COVERAGE_DIR:-}" ]; then
+        report="$COVERAGE_OUTPUT/$(basename "$project").xml"
+        gocover-cobertura -ignore-gen-files -by-files < cover.out > "$report"
+        python3 - "$report" "$project" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+report, project = sys.argv[1:]
+tree = ET.parse(report)
+for source in tree.findall(".//source"):
+    source.text = "."
+for entry in tree.findall(".//class"):
+    entry.set("filename", f"{project}/{entry.attrib['filename']}")
+tree.write(report, encoding="utf-8", xml_declaration=True)
+PY
     fi
 done
 

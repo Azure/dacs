@@ -16,8 +16,8 @@ name: Restore build tree
 description: >-
   Restores the compiled build outputs produced by the build job so a downstream
   job can reuse them without recompiling: optionally downloads and loads the
-  native-build toolchain image the compile job published, then downloads and
-  unpacks the build-tree artifact (bin/ plus the ctest metadata from build/).
+  native-build toolchain image the compile job published, then (optionally)
+  downloads and unpacks the build-tree artifact (bin/ plus the ctest metadata from build/).
   Keeps the per-job setup steps in one place
   (step-level reuse via a composite action) instead of duplicating them.
 
@@ -40,6 +40,13 @@ inputs:
       compile job. Needed by jobs that run make targets in-container (test,
       pytest, python-package); set to 'false' for jobs that only need the
       binaries (e.g. building component images).
+    required: false
+    default: 'true'
+  restore-build-tree:
+    description: >-
+      Whether to download and unpack the build-tree artifact. Set to 'false'
+      for jobs that only need the toolchain image (e.g. the unit-test job when
+      it compiles its own coverage-instrumented tree).
     required: false
     default: 'true'
 
@@ -68,6 +75,7 @@ runs:
       run: docker load -i "/tmp/${NATIVE_BUILD_IMAGE_ARTIFACT}.tar"
 
     - name: Download build tree
+      if: inputs.restore-build-tree == 'true'
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
         name: ${{ inputs.artifact }}
@@ -75,6 +83,7 @@ runs:
 
     # Restore build/ and bin/ in place (tar preserves the executable bit).
     - name: Unpack build tree
+      if: inputs.restore-build-tree == 'true'
       shell: bash
       env:
         ARTIFACT: ${{ inputs.artifact }}

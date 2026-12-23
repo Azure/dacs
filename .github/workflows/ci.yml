@@ -158,14 +158,19 @@ jobs:
           skip-setup-trivy: true
           cache: 'false'
 
-  # CPU unit tests: native C++ (ctest), Go, and Rust. Reuses the compiled build
-  # tree and native-build toolchain image produced by the build job, so no
-  # source is recompiled (ctest just runs the prebuilt binaries).
+  # CPU unit tests: native C++ (ctest), Go, and Rust, with source-linked line
+  # coverage collected during the same test run. Reuses the native-build
+  # toolchain image produced by the build job; because the shipped Release
+  # binaries are not instrumented, nativeunittest.sh compiles a separate
+  # coverage-instrumented Release tree under build/coverage and bin/coverage
+  # (ccache-backed) and runs ctest on it. Reports land in COVERAGE_DIR, are
+  # summarized on the run page, and are uploaded as coverage-<arch> artifacts
+  # for the coverage-report job below.
   unit-test:
     name: CPU unit tests (native + Go + Rust, ${{ matrix.arch }})
     needs: build
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:
@@ -179,6 +184,9 @@ jobs:
     env:
       BUILD_TYPE: Release
       BUILD_ARCH: ${{ matrix.arch }}
+      # Setting COVERAGE_DIR makes the test scripts collect coverage (and makes
+      # nativeunittest.sh build with ENABLE_COVERAGE=ON).
+      COVERAGE_DIR: .local/coverage
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -190,14 +198,27 @@ jobs:
         with:
           persist-credentials: false
 
-      # Loads the native-build toolchain image the compile job published and
-      # unpacks the build tree. ctest runs inside that container via bldenv.sh
-      # (USE_CONTAINER=1), matching how the binaries were compiled.
-      - name: Restore build tree
+      # Loads the native-build toolchain image the compile job published. The
+      # uninstrumented build tree is not needed: ctest runs inside that
+      # container via bldenv.sh (USE_CONTAINER=1) against the coverage build.
+      - name: Restore native-build image
         uses: $/.github/actions/restore-build
         with:
           artifact: dacs-build-tree-${{ matrix.arch }}
           native-build-image-artifact: dacs-native-build-image-${{ matrix.arch }}
+          restore-build-tree: 'false'
+
+      # Separate from the build job's ccache: instrumented objects never match
+      # the shipped ones. Saved only from main so PRs reuse it without adding
+      # a cache entry per PR commit.
+      - name: Restore coverage ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-coverage-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.BUILD_TYPE }}-${{ hashFiles('src/images/native-build/Dockerfile', 'toolchain.cmake') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-coverage-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.BUILD_TYPE }}-${{ hashFiles('src/images/native-build/Dockerfile', 'toolchain.cmake') }}-
+            ccache-coverage-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.BUILD_TYPE }}-
 
       - name: Cache Cargo dependencies and build outputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -210,11 +231,113 @@ jobs:
             cargo-${{ runner.os }}-${{ runner.arch }}-
           lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Run unit tests (native + Go + Rust)
+      - name: Run unit tests with coverage (native + Go + Rust)
         run: make test-native test-go test-rust-client
+
+      - name: Save coverage ccache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-coverage-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.BUILD_TYPE }}-${{ hashFiles('src/images/native-build/Dockerfile', 'toolchain.cmake') }}-${{ github.sha }}
+
+      - name: Summarize coverage
+        if: always()
+        run: >-
+          python3 .pipelines/scripts/coverage/summarize.py
+          --report "${BUILD_ARCH}=${COVERAGE_DIR}"
+          --title "Unit-test coverage (${BUILD_ARCH})"
+          --output "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.arch }}
+          path: |
+            ${{ env.COVERAGE_DIR }}/**/*.lcov
+            ${{ env.COVERAGE_DIR }}/**/*.xml
+          if-no-files-found: warn
+          include-hidden-files: true  # COVERAGE_DIR is under the hidden .local/
+          retention-days: 14
 
       - name: Run Helm chart tests
         run: make test-charts
+
+  # Posts one sticky coverage comment per PR (updated in place on each push),
+  # merging the amd64 and arm64 reports and adding coverage of the lines the
+  # PR changes. Only this job gets pull-requests: write. Fork PRs receive a
+  # read-only token, so they are skipped; their per-arch tables remain in the
+  # unit-test job summaries and the coverage-<arch> artifacts.
+  coverage-report:
+    name: Coverage report
+    needs: unit-test
+    if: >-
+      always() && needs.unit-test.result != 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write  # create/update the sticky coverage comment
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      # The PR merge commit's first parent is the base branch tip, so
+      # HEAD^1..HEAD is exactly the change under review.
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Download coverage reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: .local/coverage-reports
+
+      - name: Render coverage report
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 .pipelines/scripts/coverage/summarize.py \
+            --report amd64=.local/coverage-reports/coverage-amd64 \
+            --report arm64=.local/coverage-reports/coverage-arm64 \
+            --diff-base HEAD^1 \
+            --marker dacs-coverage-report \
+            --footer "Raw LCOV/Cobertura reports: \`coverage-<arch>\` artifacts of [this run](${RUN_URL}). Python coverage is collected only where the Python tests run (private tier)." \
+            --output .local/coverage-comment.md
+          cat .local/coverage-comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Create or update the single comment carrying the marker. Failure to
+      # comment (e.g. Dependabot PRs get a read-only token) is a warning only.
+      - name: Post sticky PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if ! grep -q '^| \*\*Total\*\* |' .local/coverage-comment.md; then
+            echo "No coverage data; not commenting."
+            exit 0
+          fi
+          comment_id=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- dacs-coverage-report -->"))) | .id' \
+            | head -n 1) || comment_id=""
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${comment_id}" \
+              -F body=@.local/coverage-comment.md > /dev/null \
+              || echo "::warning::Could not update the coverage comment"
+          else
+            gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+              -F body=@.local/coverage-comment.md > /dev/null \
+              || echo "::warning::Could not post the coverage comment"
+          fi
 
   # Run the existing controller and 1 GiB performance suites against the images
   # produced by the build job. Three Minikube nodes are the minimum needed by

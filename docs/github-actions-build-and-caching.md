@@ -43,6 +43,8 @@ wheel, and Rust crate. The caller then consumes those artifacts:
           +---------------+----------------+
           |               |                |
       unit-test       image-scan      integration-test
+          |
+    coverage-report (pull requests only)
 ```
 
 The GitHub workflow builds locally in each runner. It does not publish
@@ -126,6 +128,11 @@ The ccache key includes:
 Restore prefixes first prefer the same toolchain inputs, then any cache for the
 same operating system, architecture, and build type. ccache still validates
 individual compiler invocations before reusing an object.
+
+The unit-test job keeps a separate `ccache-coverage-v1-*` cache for its
+coverage-instrumented build, with the same key structure. It is restored on
+every run but saved only from pushes to `main`, so pull requests reuse it
+without adding one cache entry per commit.
 
 ### Cargo
 
@@ -228,14 +235,59 @@ own directly exported image artifact.
 
 Downstream jobs consume artifacts from the build matrix:
 
-- Unit tests restore the build tree and native-build image.
+- Unit tests restore the native-build image and compile a separate
+  coverage-instrumented native tree (see [Unit-test coverage](#unit-test-coverage)).
 - The combined Python and Rust package job restores each architecture's build
   outputs once and emits both package artifacts.
 - Image scans pass one component Docker archive directly to Trivy without
   loading it into Docker.
 - Minikube integration tests load the component image artifacts they deploy.
 
-No downstream job should recompile native source merely to run a test.
+Apart from the unit-test coverage build, no downstream job should recompile
+native source merely to run a test.
+
+## Unit-test coverage
+
+The `unit-test` job sets `COVERAGE_DIR=.local/coverage`, which makes the
+existing test targets collect line coverage during the normal test run:
+
+| Language | Collected by | Report |
+|---|---|---|
+| C++ | `nativeunittest.sh` builds with `ENABLE_COVERAGE=ON` (clang source-based coverage) into `build/coverage/` and `bin/coverage/`, runs ctest once, then exports with `llvm-cov-14` | `native/coverage.lcov` |
+| Go | `unittest_go.sh` converts each module's `cover.out` with `gocover-cobertura` | `go/<module>.xml` |
+| Rust | `make test-rust-client` runs `cargo llvm-cov` | `rust/coverage.lcov` |
+| Python | `pytest.sh` with `pytest-cov` | `python/coverage.xml` |
+
+All report paths are repository-relative. The shipped Release binaries,
+images, and packages are never instrumented: coverage builds use separate
+output directories. The Python tests need Azure blob credentials, so they run
+only on the private tier and are not part of GitHub coverage.
+
+Each architecture writes a per-language table to its job summary and uploads
+the raw reports as the `coverage-<arch>` artifact (14-day retention). For pull
+requests from branches of this repository, the `coverage-report` job merges
+both architectures, adds coverage of the lines the pull request changes, and
+creates or updates a single PR comment marked `<!-- dacs-coverage-report -->`.
+Changed non-test source files with no coverage data are listed separately and
+are not counted in the changed-line percentage.
+Only that job has `pull-requests: write`. Fork pull requests get a read-only
+token, so the job is skipped for them; the job summaries and artifacts are
+still available.
+
+The tables are rendered by `.pipelines/scripts/coverage/summarize.py`, which
+can be run locally on the same layout:
+
+```bash
+COVERAGE_DIR=$PWD/.local/coverage BUILD_TYPE=Release \
+  make test-native test-go test-rust-client
+python3 .pipelines/scripts/coverage/summarize.py \
+  --report amd64=.local/coverage --diff-base origin/main
+```
+
+The instrumented native build costs one extra Release compile per
+architecture in the unit-test job (warm ccache makes it much faster), and the
+native-build image carries `llvm-14`, the Rust `llvm-tools` component,
+`cargo-llvm-cov`, and `gocover-cobertura` (roughly 80 MB uncompressed).
 
 ## Pull request and main behavior
 

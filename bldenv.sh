@@ -40,6 +40,16 @@ if [ "$USE_AZURE_CFS" = "true" ] && [ -z "$UBUNTU_ARCHIVE_MIRROR" ]; then
 fi
 mkdir -p "$CARGO_CACHE_DIR/registry" "$CARGO_CACHE_DIR/git"
 
+# Optional unit-test coverage output. Relative paths resolve against the
+# repository mount; absolute host paths are mounted at the same location.
+COVERAGE_DOCKER_ARGS=()
+if [ -n "${COVERAGE_DIR:-}" ]; then
+    mkdir -p "$COVERAGE_DIR"
+    if [[ "$COVERAGE_DIR" == /* ]]; then
+        COVERAGE_DOCKER_ARGS=(-v "$COVERAGE_DIR:$COVERAGE_DIR")
+    fi
+fi
+
 PIP_CONFIG_FILE=""
 CARGO_CONFIG_FILE=""
 CARGO_CREDENTIALS_FILE=""
@@ -206,6 +216,8 @@ docker run \
     --env PACKAGE_CHANNEL \
     --env BUILD_ARCHITECTURE \
     --env BUILD_CONFIGURATION \
+    --env COVERAGE_DIR \
+    --env ENABLE_COVERAGE \
     "${pip_runtime_args[@]}" \
     "${cargo_runtime_args[@]}" \
     -v /etc/group:/etc/group:ro \
@@ -218,6 +230,7 @@ docker run \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -w /workspaces/$WORKSPACE_NAME \
     "${TMPDIR_DOCKER_FLAGS[@]}" \
+    "${COVERAGE_DOCKER_ARGS[@]}" \
     $IB_DEVICES \
     $IB_EXTRA_FLAGS \
     $nativeBuildImage $CMD

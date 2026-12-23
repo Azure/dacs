@@ -102,7 +102,7 @@ test-go:
 	@if [ "$(USE_CONTAINER)" = "1" ]; then \
 		./bldenv.sh /bin/bash "./.pipelines/unittest_go.sh $(TEST)"; \
 	else \
-		./.pipelines/unittest_go.sh $(TEST); \
+		bash ./.pipelines/unittest_go.sh $(TEST); \
 	fi
 
 test-charts:
@@ -113,8 +113,15 @@ test-charts:
 		bash ./.pipelines/unittest_charts.sh "$(TEST)"; \
 	fi
 
+# Set COVERAGE_DIR to collect repository-relative LCOV in $(COVERAGE_DIR)/rust.
 test-rust-client:
-	@./bldenv.sh cargo test --locked --manifest-path src/subsystems/storage/rust/dacs_client/Cargo.toml --test unit_tests
+	@if [ -n "$(COVERAGE_DIR)" ]; then mkdir -p "$(COVERAGE_DIR)/rust"; fi
+	@./bldenv.sh cargo $(if $(COVERAGE_DIR),llvm-cov --lcov --output-path "$(COVERAGE_DIR)/rust/coverage.lcov",test) \
+		--locked --manifest-path src/subsystems/storage/rust/dacs_client/Cargo.toml --test unit_tests \
+		$(if $(COVERAGE_DIR),--ignore-filename-regex '(/tests/|/build\.rs$$)')
+	@if [ -n "$(COVERAGE_DIR)" ]; then \
+		sed -i 's|^SF:.*/src/subsystems/|SF:src/subsystems/|' "$(COVERAGE_DIR)/rust/coverage.lcov"; \
+	fi
 
 test-rust-client-integration:
 	@test -n "$(DACS_TEST_BLOB_PATH)" || { echo "DACS_TEST_BLOB_PATH is required"; exit 1; }

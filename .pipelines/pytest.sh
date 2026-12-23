@@ -23,6 +23,7 @@
 #   ./pytest.sh Debug
 #   ./pytest.sh Release -v -k test_read
 #   ./pytest.sh Debug --tb=short
+# Set COVERAGE_DIR to collect Python coverage in $COVERAGE_DIR/python/.
 # -----------------------------------------------
 
 set -e
@@ -52,6 +53,7 @@ fi
 
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 REPOSITORY_ROOT=$(realpath "$SCRIPT_DIR/..")
+cd "$REPOSITORY_ROOT"
 
 echo "========================================"
 echo "DACS Python Unit Tests"
@@ -84,6 +86,7 @@ PY_CLIENT_SRC_DIR="${REPOSITORY_ROOT}/src/subsystems/storage/dacs_client/py_dacs
 TEST_REQUIREMENTS="${REPOSITORY_ROOT}/src/subsystems/storage/dacs_client/requirements-test.txt"
 
 if [ "$DACS_TEST_MODE" = "wheel" ]; then
+    unset PYTHONPATH
     # ---- wheel mode -----------------------------------------------------
     DACS_DIST_DIR="${REPOSITORY_ROOT}/src/subsystems/storage/dacs_client/dist"
     WHEEL_PATH="${DACS_WHEEL:-}"
@@ -110,7 +113,7 @@ if [ "$DACS_TEST_MODE" = "wheel" ]; then
 
     # Install into an ephemeral venv so we don't leak state into the runner's
     # system Python (the CI agent's workspace is persistent across jobs).
-    DACS_WHEEL_VENV="$(mktemp -d -t dacs-wheel-venv-XXXXXX)"
+    DACS_WHEEL_VENV="$(python3 -c 'import tempfile, sys; print(tempfile.mkdtemp(prefix=".dacs-wheel-venv-", dir=sys.argv[1]))' "$REPOSITORY_ROOT")"
     trap 'rm -rf "$DACS_WHEEL_VENV"' EXIT
     echo "Creating ephemeral venv: $DACS_WHEEL_VENV"
     python3 -m venv "$DACS_WHEEL_VENV"
@@ -161,12 +164,31 @@ else
     fi
 fi
 
+# Coverage is opt-in and test-only. Map installed-wheel paths when reporting,
+# without putting the source package on Python's import path.
+if [ -n "${COVERAGE_DIR:-}" ]; then
+    mkdir -p "$COVERAGE_DIR/python"
+    COVERAGE_FILE="$(realpath "$COVERAGE_DIR/python")/.coverage"
+    export COVERAGE_FILE
+    DACS_COVERAGE_SOURCE="$(python3 -c 'import py_dacs_client, os; print(os.path.dirname(py_dacs_client.__file__))')"
+    export DACS_COVERAGE_SOURCE
+    python -m coverage erase
+fi
+
 # Test root directory
 TEST_ROOT="${REPOSITORY_ROOT}/src/subsystems/storage/dacs_client/py_dacs_client/tests"
 
 if [ ! -d "$TEST_ROOT" ]; then
     echo "Test directory not found: $TEST_ROOT"
     exit 1
+fi
+# Some tests add their parent directory to sys.path for legacy bare imports.
+# Copy only tests in wheel mode so that parent cannot expose source modules.
+if [ "$DACS_TEST_MODE" = "wheel" ]; then
+    cp -R "$TEST_ROOT" "$DACS_WHEEL_VENV/tests"
+    TEST_ROOT="$DACS_WHEEL_VENV/tests"
+    PYTHONPATH="$(python3 -c 'import py_dacs_client, os; print(os.path.dirname(py_dacs_client.__file__))')"
+    export PYTHONPATH
 fi
 echo "Found test directory: $TEST_ROOT"
 
@@ -200,8 +222,13 @@ run_pytest() {
     echo "========================================"
 
     local xml_file="${REPOSITORY_ROOT}/pytest-results${xml_suffix:+-${xml_suffix}}.xml"
+    local coverage_args=()
+    if [ -n "${COVERAGE_DIR:-}" ]; then
+        coverage_args=(--cov --cov-append --cov-config="$REPOSITORY_ROOT/src/subsystems/storage/dacs_client/pyproject.toml"
+            --cov-report="xml:$(dirname "$COVERAGE_FILE")/coverage.xml")
+    fi
 
-    python -X faulthandler -m pytest \
+    python -X faulthandler -m pytest "${coverage_args[@]}" \
         --timeout=300 \
         -vv \
         -s \
@@ -299,16 +326,11 @@ export PYTHONMALLOC=debug  # Detects heap misuse (buffer overflows, use-after-fr
 PYTEST_EXIT_CODE=0
 
 # Group 1: Default tests (everything except excluded directories)
-run_pytest "default" "" $IGNORE_OPTS "${TEST_ROOT}" "$@"
-PYTEST_EXIT_CODE=$?
+run_pytest "default" "" $IGNORE_OPTS "${TEST_ROOT}" "$@" || PYTEST_EXIT_CODE=$?
 
 # Group 2: Consistent-mode tests (run in a separate pytest invocation)
 if [ $PYTEST_EXIT_CODE -eq 0 ] && [ -d "${TEST_ROOT}/consistent_mode" ]; then
-    run_pytest "consistent-mode" "consistent-mode" "${TEST_ROOT}/consistent_mode" "$@"
-    CM_EXIT_CODE=$?
-    if [ $CM_EXIT_CODE -ne 0 ]; then
-        PYTEST_EXIT_CODE=$CM_EXIT_CODE
-    fi
+    run_pytest "consistent-mode" "consistent-mode" "${TEST_ROOT}/consistent_mode" "$@" || PYTEST_EXIT_CODE=$?
 fi
 
 # Check for core dumps
