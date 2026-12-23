@@ -23,7 +23,7 @@
 extern "C" {
 #endif
 //---------------------------------------------------------------------------------------------------------------------
-#define MAX_BUFFER_SIZE_BYTES (128 * 1024 * 1024)
+#define MAX_BUFFER_SIZE_BYTES (256 * 1024 * 1024)
 #define MAX_CACHE_KEY_LEN 127
 #define MAX_METADATA_KEY_VALUE_PAIRS 32
 #define MAX_GROUPID_LEN 127
@@ -167,9 +167,23 @@ CacheClientStatus Initialize(
     /*[in]   */ ChecksumMetadataPolicy checksumMetadataPolicy);
 //---------------------------------------------------------------------------------------------------------------------
 /**
+ * Copies an atomic snapshot of the cache-server ring into a packed sequence of null-terminated
+ * hostnames, followed by an additional null terminator.
+ *
+ * Call with strServers set to NULL to query the required buffer size. If the supplied buffer is
+ * too small, INVALID_ARGUMENT is returned and nLength is updated with the required size so callers
+ * can retry if the ring grew between calls.
+ *
+ * @param strServers Output buffer, or NULL to query the required size
+ * @param nLength Input buffer size and output number of bytes written or required
+ */
+CacheClientStatus GetCacheServerHostnames(
+    /*[outopt]*/ char* strServers,
+    /*[inout] */ uint64_t* nLength);
+//---------------------------------------------------------------------------------------------------------------------
+/**
  * Uploads nLength bytes of data from pBuffer to the cache server and associates it with the key strCacheKey.
- * The buffer size can be at most 128MB. Consumer of this API needs to divide the data into 128MB chunks and call
- * this API for each chunk separately.
+ * Split larger buffers into chunks of at most MAX_BUFFER_SIZE_BYTES (256 MiB) and upload each chunk separately.
  * 
  * This method chooses the cache server to upload the data to based on the hash value of strCacheKey and the
  * number of cache server instances.
@@ -190,7 +204,7 @@ CacheClientStatus Initialize(
  * 
  * @param strCacheKey Key to be used to store the data, max supported length is 127 characters
  * @param pBuffer Pointer to the data to be uploaded
- * @param nLength Size of the data in bytes, which can be at most 134217728 (128MB)
+ * @param nLength Size of the data in bytes, which can be at most MAX_BUFFER_SIZE_BYTES (256MiB)
  * @param nExpirySeconds Number of seconds after which strCacheKey and its associated data shall be cleaned up from the
  *        cache server. Set the value to `0` to indicate that the key shall never expire
  * @param strGroupId Group ID of strCacheKey. Set the value to `NULL` to indicate that the data does not belong to any
@@ -203,7 +217,7 @@ CacheClientStatus Initialize(
  * 1. SUCCESS -- The data and metadata was successfully uploaded to the cache server
  * 2. KEY_EXISTS -- The key strCacheKey already exists in the cache server. The data and metadata was not uploaded to
  *    the cache server
- * 3. INVALID_ARGUMENT -- If the input parameters are invalid or out of range, e.g., nLength > 134217728 (128MB)
+ * 3. INVALID_ARGUMENT -- If the input parameters are invalid or out of range, e.g., nLength > MAX_BUFFER_SIZE_BYTES (256MiB)
  * 4. INTERNAL_ERROR -- The data and metadata could not be uploaded to the cache server due to an internal error
 */
 CacheClientStatus Upload(
@@ -251,6 +265,56 @@ CacheClientStatus Download(
     /*[inout] */ uint64_t* nLength,
     /*[out]*/ Metadata* pMetadata,
     /*[in] */ const char* strEncryptionKey);
+//---------------------------------------------------------------------------------------------------------------------
+/**
+ * Upload to a specific cache server, bypassing consistent hash routing.
+ * Same semantics as Upload(), but targets the specified server hostname.
+ */
+CacheClientStatus UploadToServer(
+    /*[in]*/ const char* strTargetServer,
+    /*[in]*/ const char* strCacheKey,
+    /*[in]*/ const void* pBuffer,
+    /*[in]*/ const uint64_t nLength,
+    /*[in]*/ const uint32_t nExpirySeconds,
+    /*[in]*/ const char* strGroupId,
+    /*[in]*/ const Metadata* pMetadata,
+    /*[in]*/ const char* strEncryptionKey);
+//---------------------------------------------------------------------------------------------------------------------
+/**
+ * Download from a specific cache server, bypassing consistent hash routing.
+ * Same semantics as Download(), but targets the specified server hostname.
+ */
+CacheClientStatus DownloadFromServer(
+    /*[in]    */ const char* strTargetServer,
+    /*[in]    */ const char* strCacheKey,
+    /*[out]   */ void* pBuffer,
+    /*[inout] */ uint64_t* nLength,
+    /*[out]*/ Metadata* pMetadata,
+    /*[in] */ const char* strEncryptionKey);
+//---------------------------------------------------------------------------------------------------------------------
+/**
+ * Download a byte range from a specific cache server.
+ * Same semantics as DownloadFromServer(), but reads only [nOffset, nOffset+*nLength) bytes.
+ * Set nOffset=0 and *nLength to the full size for a complete download.
+ *
+ * @param strTargetServer Target cache server hostname
+ * @param strCacheKey     Cache key to download
+ * @param pBuffer         Pre-allocated output buffer of at least *nLength bytes
+ * @param nOffset         Byte offset into the cached value to start reading from
+ * @param nLength         [inout] In: max bytes to read. Out: actual bytes downloaded
+ * @param pMetadata       [out] Optional metadata (set NULL to skip). Caller must free.
+ * @param strEncryptionKey Encryption key (NULL for no decryption). Not supported with nOffset>0.
+ *
+ * @returns CacheClientStatus
+ */
+CacheClientStatus DownloadRangeFromServer(
+    /*[in]    */ const char* strTargetServer,
+    /*[in]    */ const char* strCacheKey,
+    /*[out]   */ void* pBuffer,
+    /*[in]    */ uint64_t nOffset,
+    /*[inout] */ uint64_t* nLength,
+    /*[outopt]*/ Metadata* pMetadata,
+    /*[inopt] */ const char* strEncryptionKey);
 //---------------------------------------------------------------------------------------------------------------------
 /**
  * Delete all keys belonging to the group strGroupId and their associated data and metadata from all cache servers.
