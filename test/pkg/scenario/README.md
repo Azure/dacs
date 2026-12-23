@@ -152,6 +152,42 @@ This is set automatically in the CI pipeline (`Create-Cacheserver-AKS-Test.yml`)
 
 ## CI Integration
 
+### Cache client Python dependencies
+
+The `cache-test-client` image (`Docker/CacheClient.Dockerfile`) preinstalls all scenario
+dependencies, including Hugging Face, Run:AI Model Streamer 0.17.3 and CPU-only PyTorch.
+They are pinned with hashes in `Docker/requirements/cache-client.txt` and
+`Docker/requirements/runai-model-streamer.txt` (generated from the matching `.in` files by
+`.pipelines/scripts/update-python-requirements.sh` and covered by Dependabot). The Run:AI
+lock is constrained by `cache-client.txt`, and both are installed in one resolver run, so
+shared pins cannot drift. The torch wheel comes from PyTorch's CPU-only index.
+
+Packages are installed into a virtualenv at `/opt/cache-client-python` in a separate
+`python-builder` stage. Pip and its vendored dependencies are removed before the finished
+environment is copied into the runtime image, which no longer installs Ubuntu's `python3-pip`.
+The virtualenv is first on `PATH`, including for MPI operator SSH sessions (via
+`/etc/environment`). A standalone setuptools >=84.1.0 is retained because PyTorch requires it.
+
+Workloads must not install Python packages at runtime. Add new runtime requirements to the
+appropriate `.in` file, regenerate the lock files, update `Docker/verify-cache-client-python.py`
+if needed, and rebuild `cache-test-client`. The image build runs the verify script offline: it
+checks that every locked package is installed at its locked version, that the scenario
+dependencies import, CPU tensor conversion and MPI work, and that neither pip nor a
+superseded setuptools remains. The build also checks that the DACS Python client imports.
+
+Provisioning checks for existing model data before importing Hugging Face. When selecting an
+older client image, downloading new models requires a rebuilt image with the preinstalled
+scenario dependencies; missing dependencies fail with an actionable error rather than
+triggering runtime installation.
+
+`make test-go` also runs the scenario job dependency regression test. The provisioning
+compatibility regressions in `test/pkg/scenario/tests/test_provision.py` check cached-data
+skips and missing-dependency errors; actual image dependencies are checked by the Docker
+build. To run the provisioning tests locally:
+`python3 -m unittest discover -s test/pkg/scenario/tests -p test_provision.py -v`.
+
+### Scenario pipeline
+
 The scenario tests run as part of the existing `Create-Cacheserver-AKS-Test.yml` pipeline,
 which runs twice daily. Tests are selected via the `scenario` Ginkgo label (separate from
 `perf` which runs only the perf-client benchmarks). The pipeline exposes three parameters

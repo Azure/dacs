@@ -33,6 +33,7 @@ jobs:
           azureStorageBlobPath: ${{ parameters.azureStorageBlobPath }}
       - bash: |
           set -euo pipefail
+          python3 -m unittest discover -s test/pkg/scenario/tests -p test_provision.py -v
           BUILD_ARCH="${{ parameters.architecture }}" \
           DACS_TEST_MODE="wheel" \
           DOCKER_REGISTRY="${{ parameters.acrName }}.azurecr.io" \
