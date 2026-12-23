@@ -52,6 +52,8 @@ stale_count=0
 
 while IFS=$'\t' read -r name created_at; do
     [[ "$name" =~ ^aks-[a-z-]+-[0-9]+$ ]] || continue
+    # GNU date treats a blank timestamp as midnight, not a parse error.
+    [[ "$created_at" =~ [^[:space:]] ]] || continue
     created=$(date -u -d "$created_at" +%s 2>/dev/null) || continue
     (( created < cutoff )) || continue
     stale_count=$((stale_count + 1))
