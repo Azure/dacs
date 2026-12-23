@@ -20,9 +20,7 @@ USER root
 
 RUN \
     apt-get update && \
-    apt-get install -yq python3 \
-    python3-pip \
-    python-is-python3 \
+    apt-get install -yq ca-certificates \
     libjsoncpp-dev \
     libcurl4-openssl-dev \
     libibverbs-dev \
@@ -45,6 +43,10 @@ RUN \
     libboost-system1.74-dev \
     libxxhash0 && \
     rm -rf /var/lib/apt/lists/*
+
+COPY Docker/install-client-python.sh /tmp/install-client-python.sh
+RUN bash /tmp/install-client-python.sh && rm /tmp/install-client-python.sh
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 # Install the complete, hash-verified runtime, test, and wheel-build environment.
 COPY Docker/requirements/dacs-client.txt /tmp/dacs-client-requirements.txt
