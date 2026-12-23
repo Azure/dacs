@@ -18,6 +18,11 @@
 #include "Constants.h"
 #include "Utils.h"
 #include "Logger.h"
+#include <barrier>
+#include <cerrno>
+#include <fstream>
+#include <thread>
+#include <vector>
 //---------------------------------------------------------------------------------------------------------------------
 CacheManagerTest::CacheManagerTest()
 {
@@ -49,13 +54,14 @@ void CacheManagerTest::AddCacheEntry(
     ASSERT_TRUE(ret);
 
     google::protobuf::Map<std::string, std::string> emptyMetadata;
-    ret = CacheManager::GetInstance().UpdateCacheInfo(
+    const auto commitResult = CacheManager::GetInstance().CommitCacheFile(
         fileName,
+        "",
         fileSize,
         emptyMetadata,
         static_cast<uint32_t>(expiryTime),
         groupId);
-    ASSERT_TRUE(ret);
+    ASSERT_EQ(commitResult, CacheManager::CommitResult::SUCCESS);
 }
 //---------------------------------------------------------------------------------------------------------------------
 void CacheManagerTest::ValidateCacheEntry(
@@ -100,6 +106,180 @@ TEST_F(CacheManagerTest, PutAndGetCacheEntry)
     ValidateCacheEntry(fileName, fileSize, expiryTime, groupId);
 }
 //---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, DuplicateUploadCannotReplaceCommittedFile)
+{
+    RESET_CACHE_MANAGER();
+
+    const std::string fileName = "/test/duplicateUploadCommit";
+    const std::string firstTempFile = GetCacheTempPath(fileName);
+    const std::string secondTempFile = GetCacheTempPath(fileName);
+    const std::string firstPayload = "first payload";
+    const std::string secondPayload = "second data!!";
+    ASSERT_EQ(firstPayload.size(), secondPayload.size());
+
+    std::ofstream(firstTempFile) << firstPayload;
+    std::ofstream(secondTempFile) << secondPayload;
+
+    ASSERT_TRUE(CacheManager::GetInstance().InitCacheInfo(fileName, true, firstPayload.size()));
+    ASSERT_TRUE(CacheManager::GetInstance().InitCacheInfo(fileName, true, secondPayload.size()));
+
+    google::protobuf::Map<std::string, std::string> firstMetadata;
+    firstMetadata["checksum"] = "first-checksum";
+    google::protobuf::Map<std::string, std::string> secondMetadata;
+    secondMetadata["checksum"] = "second-checksum";
+
+    EXPECT_EQ(CacheManager::GetInstance().CommitCacheFile(
+        fileName, firstTempFile, firstPayload.size(), firstMetadata, 0, ""),
+        CacheManager::CommitResult::SUCCESS);
+    EXPECT_EQ(CacheManager::GetInstance().CommitCacheFile(
+        fileName, secondTempFile, secondPayload.size(), secondMetadata, 0, ""),
+        CacheManager::CommitResult::FILE_EXISTS);
+
+    std::ifstream finalFile(GetCachePath(fileName));
+    std::string finalPayload((std::istreambuf_iterator<char>(finalFile)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(finalPayload, firstPayload);
+    EXPECT_EQ(CacheManager::GetInstance().GetCacheInfo(fileName).m_metadata.at("checksum"), "first-checksum");
+
+    remove(secondTempFile.c_str());
+    CacheManager::GetInstance().ResetCacheInfo(fileName, firstPayload.size());
+    remove(GetCachePath(fileName).c_str());
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, ExistingFileWithoutCompletedMetadataFailsCommit)
+{
+    RESET_CACHE_MANAGER();
+
+    const std::string fileName = "/test/existingFileWithoutMetadata";
+    const std::string destFile = GetCachePath(fileName);
+    const std::string tempFile = GetCacheTempPath(fileName);
+    const std::string existingPayload = "existing bytes";
+    const std::string uploadPayload = "new upload bytes";
+    ASSERT_FALSE(tempFile.empty());
+    std::ofstream(destFile) << existingPayload;
+    std::ofstream(tempFile) << uploadPayload;
+    ASSERT_TRUE(CacheManager::GetInstance().InitCacheInfo(fileName, true, uploadPayload.size()));
+
+    google::protobuf::Map<std::string, std::string> metadata;
+    metadata["checksum"] = "new-checksum";
+    errno = 0;
+    const auto result = CacheManager::GetInstance().CommitCacheFile(
+        fileName, tempFile, uploadPayload.size(), metadata, 0, "");
+    const int commitError = errno;
+    EXPECT_EQ(result, CacheManager::CommitResult::FILE_EXISTS);
+    EXPECT_EQ(commitError, EEXIST);
+
+    const auto cacheInfo = CacheManager::GetInstance().GetCacheInfo(fileName);
+    EXPECT_EQ(cacheInfo.m_status, CacheManager::CacheStatus::NOTFOUND);
+    EXPECT_TRUE(cacheInfo.m_metadata.empty());
+    std::ifstream finalFile(destFile);
+    const std::string finalPayload((std::istreambuf_iterator<char>(finalFile)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(finalPayload, existingPayload);
+    std::ifstream remainingTempFile(tempFile);
+    const std::string remainingPayload((std::istreambuf_iterator<char>(remainingTempFile)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(remainingPayload, uploadPayload);
+
+    EXPECT_EQ(CacheManager::GetInstance().m_totalCachedSize.load(), 0U);
+    remove(tempFile.c_str());
+    remove(destFile.c_str());
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, ConcurrentDuplicateUploadsPublishOneMatchingFile)
+{
+    RESET_CACHE_MANAGER();
+
+    const std::string fileName = "/test/concurrentDuplicateUploadCommit";
+    const std::vector<std::string> payloads = {
+        "payload-A", "payload-B", "payload-C", "payload-D"
+    };
+    const uint64_t fileSize = payloads.front().size();
+    std::vector<std::string> tempFiles;
+    std::vector<google::protobuf::Map<std::string, std::string>> metadata(payloads.size());
+    std::vector<CacheManager::CommitResult> results(payloads.size(), CacheManager::CommitResult::FILE_ERROR);
+
+    for (size_t uploadIndex = 0; uploadIndex < payloads.size(); uploadIndex++)
+    {
+        ASSERT_EQ(payloads[uploadIndex].size(), fileSize);
+        tempFiles.emplace_back(GetCacheTempPath(fileName));
+        ASSERT_FALSE(tempFiles.back().empty());
+        std::ofstream(tempFiles.back()) << payloads[uploadIndex];
+        metadata[uploadIndex]["checksum"] = "checksum-" + std::to_string(uploadIndex);
+        ASSERT_TRUE(CacheManager::GetInstance().InitCacheInfo(fileName, true, fileSize));
+    }
+
+    std::barrier commitBarrier(static_cast<std::ptrdiff_t>(payloads.size()));
+    std::vector<std::thread> uploadThreads;
+    for (size_t uploadIndex = 0; uploadIndex < payloads.size(); uploadIndex++)
+    {
+        uploadThreads.emplace_back([&, uploadIndex]() {
+            commitBarrier.arrive_and_wait();
+            results[uploadIndex] = CacheManager::GetInstance().CommitCacheFile(
+                fileName, tempFiles[uploadIndex], fileSize, metadata[uploadIndex], 0, "");
+        });
+    }
+    for (auto& uploadThread : uploadThreads)
+    {
+        uploadThread.join();
+    }
+
+    size_t winnerIndex = payloads.size();
+    size_t successCount = 0;
+    for (size_t uploadIndex = 0; uploadIndex < results.size(); uploadIndex++)
+    {
+        if (results[uploadIndex] == CacheManager::CommitResult::SUCCESS)
+        {
+            winnerIndex = uploadIndex;
+            successCount++;
+        }
+        else
+        {
+            EXPECT_EQ(results[uploadIndex], CacheManager::CommitResult::FILE_EXISTS);
+        }
+    }
+
+    ASSERT_EQ(successCount, 1U);
+    ASSERT_LT(winnerIndex, payloads.size());
+    std::ifstream finalFile(GetCachePath(fileName));
+    std::string finalPayload((std::istreambuf_iterator<char>(finalFile)), std::istreambuf_iterator<char>());
+    const auto cacheInfo = CacheManager::GetInstance().GetCacheInfo(fileName);
+    EXPECT_EQ(finalPayload, payloads[winnerIndex]);
+    EXPECT_EQ(cacheInfo.m_metadata.at("checksum"), metadata[winnerIndex].at("checksum"));
+    EXPECT_EQ(CacheManager::GetInstance().m_totalCachedSize.load(), fileSize);
+
+    for (const auto& tempFile : tempFiles)
+    {
+        remove(tempFile.c_str());
+    }
+    CacheManager::GetInstance().ResetCacheInfo(fileName, fileSize);
+    remove(GetCachePath(fileName).c_str());
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, FailedDuplicateUploadCannotResetCommittedFile)
+{
+    RESET_CACHE_MANAGER();
+
+    const std::string fileName = "/test/failedDuplicateUpload";
+    const std::string tempFile = GetCacheTempPath(fileName);
+    const std::string payload = "committed payload";
+    std::ofstream(tempFile) << payload;
+
+    ASSERT_TRUE(CacheManager::GetInstance().InitCacheInfo(fileName, true, payload.size()));
+    ASSERT_TRUE(CacheManager::GetInstance().InitCacheInfo(fileName, true, payload.size()));
+
+    google::protobuf::Map<std::string, std::string> metadata;
+    metadata["checksum"] = "committed-checksum";
+    ASSERT_EQ(CacheManager::GetInstance().CommitCacheFile(
+        fileName, tempFile, payload.size(), metadata, 0, ""), CacheManager::CommitResult::SUCCESS);
+
+    CacheManager::GetInstance().AbortCacheUpload(fileName, payload.size());
+
+    const auto cacheInfo = CacheManager::GetInstance().GetCacheInfo(fileName);
+    EXPECT_EQ(cacheInfo.m_status, CacheManager::CacheStatus::COMPLETED);
+    EXPECT_EQ(cacheInfo.m_metadata.at("checksum"), "committed-checksum");
+
+    CacheManager::GetInstance().ResetCacheInfo(fileName, payload.size());
+    remove(GetCachePath(fileName).c_str());
+}
+//---------------------------------------------------------------------------------------------------------------------
 TEST_F(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval)
 {
     CacheManager cacheManager;
@@ -110,8 +290,9 @@ TEST_F(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval)
     cacheManager.StartCacheCleanupWorker(1);
 
     ASSERT_TRUE(cacheManager.InitCacheInfo(fileName, true, 100));
-    ASSERT_TRUE(cacheManager.UpdateCacheInfo(
-        fileName, 100, google::protobuf::Map<std::string, std::string>(), 0, groupId));
+    ASSERT_EQ(cacheManager.CommitCacheFile(
+        fileName, "", 100, google::protobuf::Map<std::string, std::string>(), 0, groupId),
+        CacheManager::CommitResult::SUCCESS);
     ASSERT_TRUE(cacheManager.DeleteCacheEntryByGroupID(groupId));
 
     const auto startTime = std::chrono::steady_clock::now();

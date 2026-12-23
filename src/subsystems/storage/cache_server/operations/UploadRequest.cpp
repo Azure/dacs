@@ -83,7 +83,7 @@ static bool ReadFileDataZeroCopy(/*[in]*/ IConnection& clientConnection,
             LOG_WARN_REQID("Failed to open temp file: {}, errno: {}:{}",
                            uploadRequest, strTempFileName, errno, strerror(errno));
             remove(strTempFileName.c_str());
-            CacheManager::GetInstance().ResetCacheInfo(uploadRequest.filename(), uploadRequest.filesize());
+            CacheManager::GetInstance().AbortCacheUpload(uploadRequest.filename(), uploadRequest.filesize());
             SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
             SendMessageToRemoteFinal(clientConnection, uploadResponse, uploadRequest.requestid());
             return false;
@@ -129,7 +129,7 @@ static bool ReadFileDataZeroCopy(/*[in]*/ IConnection& clientConnection,
             LOG_WARN_REQID("Recvfile failed for file: {}, expected: {} bytes",
                            uploadRequest, uploadRequest.filename(), uploadRequest.filesize());
             remove(strTempFileName.c_str());
-            CacheManager::GetInstance().ResetCacheInfo(uploadRequest.filename(), uploadRequest.filesize());
+            CacheManager::GetInstance().AbortCacheUpload(uploadRequest.filename(), uploadRequest.filesize());
             SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
             SendMessageToRemoteFinal(clientConnection, uploadResponse, uploadRequest.requestid());
             return false;
@@ -238,7 +238,7 @@ static bool ReadFileDataWithBuffer(/*[in]*/ IConnection& clientConnection,
             LOG_WARN_REQID("Failed to open temp file: {}, errno: {}:{}",
                            uploadRequest, strTempFileName, errno, strerror(errno));
             remove(strTempFileName.c_str());
-            CacheManager::GetInstance().ResetCacheInfo(uploadRequest.filename(), uploadRequest.filesize());
+            CacheManager::GetInstance().AbortCacheUpload(uploadRequest.filename(), uploadRequest.filesize());
             SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
             SendMessageToRemoteFinal(clientConnection, uploadResponse, uploadRequest.requestid());
             return false;
@@ -270,7 +270,10 @@ static bool ReadFileDataWithBuffer(/*[in]*/ IConnection& clientConnection,
                     remove(strTempFileName.c_str());
                 }
 
-                CacheManager::GetInstance().ResetCacheInfo(uploadRequest.filename(), uploadRequest.filesize());
+                if (bNoDiscard)
+                {
+                    CacheManager::GetInstance().AbortCacheUpload(uploadRequest.filename(), uploadRequest.filesize());
+                }
                 SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
                 SendMessageToRemoteFinal(clientConnection, uploadResponse, uploadRequest.requestid());
                 return false;
@@ -356,7 +359,7 @@ static bool ReadFileDataWithBuffer(/*[in]*/ IConnection& clientConnection,
         if (bWriteError)
         {
             remove(strTempFileName.c_str());
-            CacheManager::GetInstance().ResetCacheInfo(uploadRequest.filename(), uploadRequest.filesize());
+            CacheManager::GetInstance().AbortCacheUpload(uploadRequest.filename(), uploadRequest.filesize());
             SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
             SendMessageToRemoteFinal(clientConnection, uploadResponse, uploadRequest.requestid());
             return false;
@@ -488,7 +491,7 @@ bool UploadFile(IConnection& clientConnection,
         if (tempFilename.empty())
         {
             LOG_WARN_REQID("Couldn't create a temp file for uploading: {}", uploadRequest, uploadRequest.filename());
-            CacheManager::GetInstance().ResetCacheInfo(uploadRequest.filename(), uploadRequest.filesize());
+            CacheManager::GetInstance().AbortCacheUpload(uploadRequest.filename(), uploadRequest.filesize());
             SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
             SendMessageToRemoteFinal(clientConnection, uploadResponse, requestid);
             return false;
@@ -511,48 +514,43 @@ bool UploadFile(IConnection& clientConnection,
                 uploadRequest.filesize(),
                 totalRead);
             remove(tempFilename.c_str());
-            CacheManager::GetInstance().ResetCacheInfo(uploadRequest.filename(), uploadRequest.filesize());
+            CacheManager::GetInstance().AbortCacheUpload(uploadRequest.filename(), uploadRequest.filesize());
             SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
             SendMessageToRemoteFinal(clientConnection, uploadResponse, requestid);
             return false;
         }
 
-        // Required data has been correctly read at this point, connection can be safely reused 
-        // Now atomically rename file to final target
-        string destFilename = GetCachePath(uploadRequest.filename());
-        int ret = rename(tempFilename.c_str(), destFilename.c_str());
-        if (ret != 0)
+        // Required data has been correctly read at this point, connection can be safely reused
+        auto commitResult = CacheManager::GetInstance().CommitCacheFile(uploadRequest.filename(), tempFilename,
+            uploadRequest.filesize(), uploadRequest.metadata(), uploadRequest.expiryseconds(), uploadRequest.groupid());
+        if (commitResult == CacheManager::CommitResult::FILE_ERROR)
         {
-            LOG_WARN_REQID("Failed to rename file from {} to {}. errno: {}:{}",
-                uploadRequest, tempFilename, destFilename, errno, strerror(errno));
+            LOG_WARN_REQID("Failed to commit temp file {}. errno: {}:{}",
+                uploadRequest, tempFilename, errno, strerror(errno));
             remove(tempFilename.c_str());
             SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
-            CacheManager::GetInstance().ResetCacheInfo(uploadRequest.filename(), uploadRequest.filesize());
+            CacheManager::GetInstance().AbortCacheUpload(uploadRequest.filename(), uploadRequest.filesize());
+        }
+        else if (commitResult == CacheManager::CommitResult::FILE_EXISTS)
+        {
+            remove(tempFilename.c_str());
+            SET_RESULT(uploadResponse, eResponseCode, UploadResponse::FILE_EXISTS);
+            LOG_WARN_REQID("Cache entry upload status already marked as COMPLETED: {} - duplicate upload scenario", uploadRequest, uploadRequest.filename());
         }
         else
         {
-            if (!CacheManager::GetInstance().UpdateCacheInfo(uploadRequest.filename(), uploadRequest.filesize(),
-                uploadRequest.metadata(), uploadRequest.expiryseconds(), uploadRequest.groupid()))
-            {
-                // UpdateCacheInfo returns false only if the file is already cached
-                SET_RESULT(uploadResponse, eResponseCode, UploadResponse::FILE_EXISTS);
-                LOG_WARN_REQID("Cache entry upload status already marked as COMPLETED: {} - duplicate upload scenario", uploadRequest, uploadRequest.filename());
-            }
-            else
-            {
-                SET_RESULT(uploadResponse, eResponseCode, UploadResponse::SUCCESS);
-                nFileSize = uploadRequest.filesize();
-                LOG_DEBUG_REQID("File successfully written to cache: {}", uploadRequest, uploadRequest.filename());
-            }
+            SET_RESULT(uploadResponse, eResponseCode, UploadResponse::SUCCESS);
+            nFileSize = uploadRequest.filesize();
+            LOG_DEBUG_REQID("File successfully written to cache: {}", uploadRequest, uploadRequest.filename());
         }
     }
     else
     {
         SET_RESULT(uploadResponse, eResponseCode, UploadResponse::SUCCESS);
-        if (!CacheManager::GetInstance().UpdateCacheInfo(uploadRequest.filename(), uploadRequest.filesize(),
-            uploadRequest.metadata(), uploadRequest.expiryseconds(), uploadRequest.groupid()))
+        auto commitResult = CacheManager::GetInstance().CommitCacheFile(uploadRequest.filename(), "",
+            uploadRequest.filesize(), uploadRequest.metadata(), uploadRequest.expiryseconds(), uploadRequest.groupid());
+        if (commitResult != CacheManager::CommitResult::SUCCESS)
         {
-            // UpdateCacheInfo returns false only if the file is already cached
             SET_RESULT(uploadResponse, eResponseCode, UploadResponse::FILE_EXISTS);
             LOG_WARN_REQID("Cache entry upload status already marked as COMPLETED: {} - duplicate upload scenario", uploadRequest, uploadRequest.filename());
         }
