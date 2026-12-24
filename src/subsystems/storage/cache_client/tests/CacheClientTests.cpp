@@ -14,6 +14,7 @@
 
 #include "CacheClientTests.h"
 #include "gtest/gtest.h"
+#include <algorithm>
 #include <chrono>  // For std::chrono::seconds
 #include <cstring> // For memcmp function
 #include <filesystem>
@@ -33,6 +34,7 @@
 #include "CacheUtils.h"
 #include "ChecksumFactory.h"
 #include "CommonLogger.h"
+#include "hashing/ConsistentHasher.h"
 #include "LogUtils.h"
 //---------------------------------------------------------------------------------------------------------------------
 using namespace std;
@@ -292,6 +294,10 @@ bool CacheClientTests::WaitForServerCount(int expectedCount, int timeoutSeconds)
     return false;
 }
 //---------------------------------------------------------------------------------------------------------------------
+std::vector<std::string> CacheClientTests::GetRingHostnames() const {
+    return m_cacheClientImpl.m_spConnectionManager->GetAllCacheServerHostnames();
+}
+//---------------------------------------------------------------------------------------------------------------------
 void CacheClientTests::AssertServersContain(const std::vector<std::string>& servers, const std::string& expectedServer) const {
     auto it = std::find(servers.begin(), servers.end(), expectedServer);
     ASSERT_NE(it, servers.end()) << "Expected server " << expectedServer << " not found in server list";
@@ -354,7 +360,7 @@ TEST_P(CacheClientTests, UploadDuplicateFiles)
 //---------------------------------------------------------------------------------------------------------------------
 TEST_P(CacheClientTests, UploadLargeFiles)
 {
-    uint64_t nLength = 256 * 1024 * 1024;
+    uint64_t nLength = MAX_BUFFER_SIZE_BYTES + 1;
     const char* pBuffer = GetRandomBuffer(nLength);
 
     auto status = m_cacheClientImpl.Upload(GetCorrelationId().c_str(), pBuffer, nLength, 0, nullptr, nullptr, nullptr);
@@ -460,6 +466,55 @@ TEST_P(CacheClientTests, Initialization)
                              retryConfig));
     }
 }   
+//---------------------------------------------------------------------------------------------------------------------
+static void CheckTargetedIO(uint32_t port)
+{
+    // Only the non-owner is reachable. Falling back to hash routing must fail the test.
+    const char* servers[] = {"owner.invalid", "127.0.0.1"};
+    ConsistentHasher ring;
+    ring.UpdateServers({servers[0], servers[1]});
+    std::string key = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    while (key.size() < 127 && ring.GetServer(key) != servers[0])
+    {
+        key.push_back('x');
+    }
+    ASSERT_EQ(servers[0], ring.GetServer(key));
+    ASSERT_EQ(CacheClientStatus::SUCCESS,
+              Initialize(servers, 2, port, false, false, false, nullptr, nullptr, true,
+                         CacheClientRetryConfig{1, 1, 1}, false, 0, nullptr, CHECKSUM_METADATA_OPTIONAL));
+
+    const std::string value = "targeted payload";
+    ASSERT_EQ(CacheClientStatus::SUCCESS,
+              UploadToServer(servers[1], key.c_str(), value.data(), value.size(), 0, nullptr, nullptr, nullptr));
+    std::string buffer(value.size(), '\0');
+    uint64_t length = buffer.size();
+    ASSERT_EQ(CacheClientStatus::SUCCESS,
+              DownloadFromServer(servers[1], key.c_str(), buffer.data(), &length, nullptr, nullptr));
+    EXPECT_EQ(value.size(), length);
+    EXPECT_EQ(value, buffer);
+
+    length = 4;
+    ASSERT_EQ(CacheClientStatus::SUCCESS,
+              DownloadRangeFromServer(servers[1], key.c_str(), buffer.data(), 3, &length, nullptr, nullptr));
+    ASSERT_EQ(4u, length);
+    EXPECT_EQ(value.substr(3, 4), buffer.substr(0, length));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST(CacheClientPublicApiTests, TargetedIOBypassesHashOwner)
+{
+    const char* port = getenv("CACHE_SERVER_PORT");
+    if (!port)
+    {
+        GTEST_SKIP() << "CACHE_SERVER_PORT is not set";
+    }
+
+    // Initialize is process-wide and has no reset. Keep the other public API tests independent.
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ASSERT_EXIT({
+        CheckTargetedIO(static_cast<uint32_t>(std::stoul(port)));
+        std::_Exit(HasFailure() ? 1 : 0);
+    }, ::testing::ExitedWithCode(0), "");
+}
 //---------------------------------------------------------------------------------------------------------------------
 TEST(CacheClientPublicApiTests, InitializeRejectsNonNullAuthCredentials)
 {
@@ -573,6 +628,60 @@ TEST(CacheClientPublicApiTests, ShutdownAllowsReinitialization)
         EXPECT_EQ(CacheClientStatus::INTERNAL_ERROR, Download("key", nullptr, &length, nullptr, nullptr));
     }
     EXPECT_EQ(CacheClientStatus::SUCCESS, Shutdown());
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST(CacheClientPublicApiTests, GetCacheServerHostnamesRejectsNullLength)
+{
+    CacheClientImpl client;
+    char buffer[8] = {};
+    ASSERT_EQ(CacheClientStatus::INVALID_ARGUMENT, client.GetCacheServerHostnames(buffer, nullptr));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST(CacheClientPublicApiTests, GetCacheServerHostnamesFailsBeforeInitialize)
+{
+    CacheClientImpl client;
+    uint64_t nLength = 0;
+    ASSERT_EQ(CacheClientStatus::INTERNAL_ERROR, client.GetCacheServerHostnames(nullptr, &nLength));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_P(CacheClientTests, GetCacheServerHostnamesMatchesTheRing)
+{
+    std::vector<std::string> expected = GetRingHostnames();
+    std::sort(expected.begin(), expected.end());
+
+    // A NULL buffer reports the size: every name plus its terminator, and the final terminator.
+    uint64_t nRequired = 0;
+    ASSERT_EQ(CacheClientStatus::SUCCESS, m_cacheClientImpl.GetCacheServerHostnames(nullptr, &nRequired));
+    uint64_t nExpectedLength = 1;
+    for (const auto& server : expected)
+    {
+        nExpectedLength += server.size() + 1;
+    }
+    ASSERT_EQ(nExpectedLength, nRequired);
+
+    std::vector<char> buffer(nRequired);
+    uint64_t nLength = nRequired;
+    ASSERT_EQ(CacheClientStatus::SUCCESS, m_cacheClientImpl.GetCacheServerHostnames(buffer.data(), &nLength));
+    ASSERT_EQ(nRequired, nLength);
+    ASSERT_EQ('\0', buffer[nLength - 1]);
+
+    std::vector<std::string> actual;
+    for (const char* cursor = buffer.data(); *cursor != '\0'; cursor += actual.back().size() + 1)
+    {
+        actual.emplace_back(cursor);
+    }
+    std::sort(actual.begin(), actual.end());
+    ASSERT_EQ(expected, actual);
+
+    // A buffer that is too small is refused and the required size is reported.
+    uint64_t nSmall = 1;
+    std::vector<char> small(1);
+    if (nRequired > 1)
+    {
+        ASSERT_EQ(CacheClientStatus::INVALID_ARGUMENT,
+                  m_cacheClientImpl.GetCacheServerHostnames(small.data(), &nSmall));
+        ASSERT_EQ(nRequired, nSmall);
+    }
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_P(CacheClientTests, DownloadNonExistent)

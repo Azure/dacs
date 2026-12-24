@@ -27,26 +27,29 @@
 #include <map>
 #include <list>
 #include <queue>
-#include <gtest/gtest.h>
+#include "TestFriend.h"
 //---------------------------------------------------------------------------------------------------------------------
 class CacheManagerTest;
 //---------------------------------------------------------------------------------------------------------------------
 class CacheManager
 {
     // Friends for testing
-    FRIEND_TEST(CacheManagerTest, TakeAndLoadSnapshot);
-    FRIEND_TEST(CacheManagerTest, RembemberPendingGroupIdDeletionAfterSnapshotLoad);
-    FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyDeletesFilesOfExpiredEntries);
-    FRIEND_TEST(CacheManagerTest, TestParseTimeIntervalString);
-    FRIEND_TEST(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval);
-    FRIEND_TEST(CacheManagerTest, DuplicateUploadCannotReplaceCommittedFile);
-    FRIEND_TEST(CacheManagerTest, ExistingFileWithoutCompletedMetadataFailsCommit);
-    FRIEND_TEST(CacheManagerTest, ConcurrentDuplicateUploadsPublishOneMatchingFile);
-    FRIEND_TEST(CacheManagerTest, FailedDuplicateUploadCannotResetCommittedFile);
-    FRIEND_TEST(CacheManagerTest, TestEviction);
-    FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
-    FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyRemovesEntriesMissingOnDisk);
-    FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyIgnoresEntriesNotInIndex);
+    DACS_FRIEND_TEST(CacheManagerTest, TakeAndLoadSnapshot);
+    DACS_FRIEND_TEST(CacheManagerTest, RembemberPendingGroupIdDeletionAfterSnapshotLoad);
+    DACS_FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyDeletesFilesOfExpiredEntries);
+    DACS_FRIEND_TEST(CacheManagerTest, TestParseTimeIntervalString);
+    DACS_FRIEND_TEST(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval);
+    DACS_FRIEND_TEST(CacheManagerTest, CleanupWorkerReclaimsExpiredLocatorReplicas);
+    DACS_FRIEND_TEST(CacheManagerTest, DuplicateUploadCannotReplaceCommittedFile);
+    DACS_FRIEND_TEST(CacheManagerTest, ExistingFileWithoutCompletedMetadataFailsCommit);
+    DACS_FRIEND_TEST(CacheManagerTest, ConcurrentDuplicateUploadsPublishOneMatchingFile);
+    DACS_FRIEND_TEST(CacheManagerTest, ConcurrentDuplicateUploadsReportFileExistsAndKeepConnection);
+    DACS_FRIEND_TEST(CacheManagerTest, FailedDuplicateUploadCannotResetCommittedFile);
+    DACS_FRIEND_TEST(CacheManagerTest, TestEviction);
+    DACS_FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
+    DACS_FRIEND_TEST(CacheManagerTest, EvictionUnregistersKVEntriesFromLocator);
+    DACS_FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyRemovesEntriesMissingOnDisk);
+    DACS_FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyIgnoresEntriesNotInIndex);
 
     public:
         static CacheManager& GetInstance();
@@ -173,6 +176,9 @@ class CacheManager
 
         bool GetLastAccessTimeDistribution(uint64_t distributionBucketIntervalInSeconds,
                                            ::google::protobuf::Map<int64_t, uint64_t>& lastAccessTimeDistributionMap) const;
+
+        // True if the entry has the KV client's "dacs_kv" upload tag and so has a locator entry.
+        static bool IsKVCacheEntry(const ::google::protobuf::Map<std::string, std::string>& metadata);
 
       private:
         CacheManager();

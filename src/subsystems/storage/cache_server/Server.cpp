@@ -19,6 +19,8 @@
 #include "HandleRequest.h"
 #include "CacheManager.h"
 #include "SnapshotManager.h"
+#include "ServerLocatorCache.h"
+#include "LocatorEntry.h"
 #include "SocketConnection.h"
 #include "IBManager.h"
 #include "cache.pb.h"
@@ -57,6 +59,30 @@ using namespace std;
 using namespace cache;
 //---------------------------------------------------------------------------------------------------------------------
 void CacheServerMetricsBackgroundThread();
+
+namespace
+{
+uint32_t GetLocatorEnv(const char* strName, uint32_t nDefault, bool bAllowZero)
+{
+    const char* strValue = std::getenv(strName);
+    if (strValue == nullptr || *strValue == '\0')
+    {
+        return nDefault;
+    }
+
+    char* strEnd = nullptr;
+    errno = 0;
+    const unsigned long nValue = std::strtoul(strValue, &strEnd, 10);
+    if (errno != 0 || strEnd == strValue || *strEnd != '\0' ||
+        (!bAllowZero && nValue == 0) || nValue > std::numeric_limits<uint32_t>::max())
+    {
+        LOG_WARN("Invalid {} value '{}'; using {}", strName, strValue, nDefault);
+        return nDefault;
+    }
+
+    return static_cast<uint32_t>(nValue);
+}
+} // namespace
 //---------------------------------------------------------------------------------------------------------------------
 namespace
 {
@@ -457,8 +483,10 @@ void SnapshotBackgroundThread(std::shared_ptr<snapshot::Snapshot> startingSnapho
     {
         std::shared_ptr<snapshot::Snapshot> snapshot = CacheManager::GetInstance().TakeSnapshot();
         STORAGE_ASSERT(snapshot != nullptr, "Failed to take snapshot");
+        const size_t nLocatorEntries = kvclient::AddLocatorEntriesToSnapshot(*snapshot);
 
-        LOG_INFO("Saving periodic snapshot with version: {}", snapshot->version());
+        LOG_INFO("Saving periodic snapshot with version: {} and {} locator entries",
+                 snapshot->version(), nLocatorEntries);
         if (!SnapshotManager::GetInstance().SaveSnapshot(*snapshot))
         {
             LOG_ERROR("Periodic snapshot failed; the next attempt will use the regular snapshot interval");
@@ -589,11 +617,19 @@ int main(int argc, char *argv[])
     }
 
     SetCacheRootPath(serverArgs.cacheRootPath);
-    CacheManager::GetInstance().SetCacheSizeLimit(serverArgs.cacheSizeLimitBytes);
-    CacheManager::GetInstance().StartCacheCleanupWorker(serverArgs.cacheTTLWindowSeconds);
-
     InitializeUtils();
 
+    const uint32_t nLocatorNodeId = GetLocatorEnv("TACHYONKV_LOCATOR_NODE_ID", 0, true);
+    const uint32_t nLocatorNumNodes = GetLocatorEnv("TACHYONKV_LOCATOR_NUM_NODES", 1, false);
+    const char* strLocatorIndex = std::getenv("CACHESERVER_LOCATOR_INDEX");
+    const std::string strLocatorIndexBackend = strLocatorIndex != nullptr ? strLocatorIndex : "";
+    kvclient::InitServerLocatorCache(strLocatorIndexBackend, nLocatorNodeId, nLocatorNumNodes);
+    LOG_INFO("Initialized locator cache: nodeId={}, numNodes={}, index={}",
+             nLocatorNodeId,
+             nLocatorNumNodes,
+             strLocatorIndexBackend.empty() ? "flatmap" : strLocatorIndexBackend);
+
+    CacheManager::GetInstance().SetCacheSizeLimit(serverArgs.cacheSizeLimitBytes);
     std::unique_ptr<std::thread> snapshotThread;
     if (SnapshotManager::GetInstance().IsSnapshotEnabled())
     {
@@ -602,6 +638,47 @@ int main(int argc, char *argv[])
         {
             LOG_INFO("Loaded snapshot with version: {}", snapshot->version());
             CacheManager::GetInstance().InitializeFromSnapshot(*snapshot);
+
+            const uint64_t nNowMs = kvclient::LocatorNowMs();
+            if (snapshot->locatorentries_size() > 0)
+            {
+                // The snapshot carries this server's locator index with each entry's parent and
+                // root, so chain lookups work again, including for blocks stored on other servers.
+                const size_t nRestored = kvclient::RestoreLocatorEntriesFromSnapshot(*snapshot, nNowMs);
+                LOG_INFO("Restored {} of {} locator entries from snapshot",
+                         nRestored, snapshot->locatorentries_size());
+            }
+            else
+            {
+                // A snapshot without locator entries (from an earlier version, or taken while
+                // the locator was empty): rebuild per-key entries from the local KV files.
+                uint32_t nKVEntries = 0;
+                for (const auto& bucket : snapshot->buckets())
+                {
+                    for (const auto& entry : bucket.entries())
+                    {
+                        if (entry.metadata().find("tachyonkv") == entry.metadata().end())
+                        {
+                            continue;
+                        }
+
+                        const uint64_t nExpiresAtMs = static_cast<uint64_t>(entry.expirytimestamp()) * 1000;
+                        if (nExpiresAtMs <= nNowMs)
+                        {
+                            continue;
+                        }
+
+                        const ContentReplica replica(
+                            nLocatorNodeId,
+                            nExpiresAtMs,
+                            nNowMs,
+                            entry.filesize());
+                        kvclient::GetServerLocatorCache().Register(entry.filename(), replica);
+                        ++nKVEntries;
+                    }
+                }
+                LOG_INFO("Re-registered {} KV entries in locator cache from snapshot", nKVEntries);
+            }
 
             if (SnapshotManager::GetInstance().WaitForSnapshotConsistencyScan())
             {
@@ -635,6 +712,7 @@ int main(int argc, char *argv[])
     // ignore signal when write to socket fails, this is handled by -1 return value of the write call
     signal(SIGPIPE, SIG_IGN);
     Metrics::Init();
+    CacheManager::GetInstance().StartCacheCleanupWorker(serverArgs.cacheTTLWindowSeconds);
     std::thread cacheServerMetricsThread(CacheServerMetricsBackgroundThread);
     StartServer(port);
 
@@ -655,7 +733,9 @@ int main(int argc, char *argv[])
     {
         std::shared_ptr<snapshot::Snapshot> snapshot = CacheManager::GetInstance().TakeSnapshot();
         STORAGE_ASSERT(snapshot != nullptr, "Failed to take final snapshot");
-        LOG_INFO("Saving final snapshot with version: {}", snapshot->version());
+        const size_t nLocatorEntries = kvclient::AddLocatorEntriesToSnapshot(*snapshot);
+        LOG_INFO("Saving final snapshot with version: {} and {} locator entries",
+                 snapshot->version(), nLocatorEntries);
         if (!SnapshotManager::GetInstance().SaveSnapshot(*snapshot))
         {
             ServerLifecycle::GetInstance().CompleteShutdown();

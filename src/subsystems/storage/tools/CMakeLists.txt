@@ -61,20 +61,17 @@ target_link_libraries(GetCacheChunkProperties PRIVATE
 
 set_property(TARGET GetCacheChunkProperties PROPERTY CXX_STANDARD 17)
 
-enable_testing()
-add_executable(GetCacheChunkPropertiesTest GetCacheChunkPropertiesTest.cpp)
-
-# Link the test with the library to access the actual implementation
-target_link_libraries(GetCacheChunkPropertiesTest 
-    GetCacheKeyAndServerIndexLib
-    ${GTEST_LIBRARY}
-    ${GTEST_MAIN_LIBRARY}
-)
-    
-set_property(TARGET GetCacheChunkPropertiesTest PROPERTY CXX_STANDARD 17)
-
-add_test(NAME GetCacheChunkPropertiesTest
-    COMMAND GetCacheChunkPropertiesTest)
+if(DACS_BUILD_TESTS)
+    enable_testing()
+    add_executable(GetCacheChunkPropertiesTest GetCacheChunkPropertiesTest.cpp)
+    target_link_libraries(GetCacheChunkPropertiesTest
+        GetCacheKeyAndServerIndexLib
+        ${GTEST_LIBRARY}
+        ${GTEST_MAIN_LIBRARY}
+    )
+    set_property(TARGET GetCacheChunkPropertiesTest PROPERTY CXX_STANDARD 17)
+    add_test(NAME GetCacheChunkPropertiesTest COMMAND GetCacheChunkPropertiesTest)
+endif()
 
 # Copy executables to test directory for convenience
 add_custom_command(

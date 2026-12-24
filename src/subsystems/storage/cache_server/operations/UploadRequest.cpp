@@ -477,6 +477,22 @@ bool UploadFile(IConnection& clientConnection,
     if (!CacheManager::GetInstance().InitCacheInfo(uploadRequest.filename(), uploadRequest.ignorelock(),
         uploadRequest.filesize()))
     {
+        // Another upload may have completed after the duplicate check above. Drain its data so the
+        // connection stays usable, and report the duplicate rather than an internal error.
+        if (CacheManager::GetInstance().GetCacheInfo(uploadRequest.filename()).m_status ==
+            CacheManager::CacheStatus::COMPLETED)
+        {
+            LOG_WARN_REQID("Duplicate upload - file '{}' completed concurrently", uploadRequest, uploadRequest.filename());
+            if (!ReadAndDiscardFileData(
+                   clientConnection, uploadRequest, eResponseCode, uploadResponse))
+            {
+                return false;
+            }
+
+            SET_RESULT(uploadResponse, eResponseCode, UploadResponse::FILE_EXISTS);
+            return SendMessageToRemoteFinal(clientConnection, uploadResponse, requestid);
+        }
+
         LOG_WARN_REQID("error starting upload for: {}", uploadRequest, uploadRequest.filename());
         SET_RESULT(uploadResponse, eResponseCode, UploadResponse::INTERNAL_ERROR);
         SendMessageToRemoteFinal(clientConnection, uploadResponse, requestid);

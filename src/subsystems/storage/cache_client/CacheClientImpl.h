@@ -14,7 +14,6 @@
 
 #pragma once
 #include <atomic>
-#include <gtest/gtest.h>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -24,6 +23,7 @@
 #include "CacheClient.h"
 #include "ConnectionManager.h"
 #include "ChecksumFactory.h"
+#include "TestFriend.h"
 //---------------------------------------------------------------------------------------------------------------------
 class CacheClientTests;
 class ConsistentHashingTests;
@@ -66,7 +66,8 @@ class CacheClientImpl
         /*[in]*/ const Metadata* pMetadata,
         /*[in]*/ const char* strEncryptionKey,
         /*[in]*/ bool bEnableLock = true,
-        /*[inopt]*/ const char* strCorrelationId = nullptr);
+        /*[inopt]*/ const char* strCorrelationId = nullptr,
+        /*[inopt]*/ const char* strTargetServer = nullptr);
 
     CacheClientStatus Download(
         /*[in]*/ const char* strCacheKey,
@@ -76,7 +77,8 @@ class CacheClientImpl
         /*[in]*/ const char* strEncryptionKey,
         /*[inopt]*/ std::size_t nStartOffset = 0, // Default to download from the start
         /*[inopt]*/ bool bEnableLock = true,
-        /*[inopt]*/ const char* strCorrelationId = nullptr);
+        /*[inopt]*/ const char* strCorrelationId = nullptr,
+        /*[inopt]*/ const char* strTargetServer = nullptr);
 
     CacheClientStatus DeleteGroup(/*[in]*/ const char* groupID,
                                   /*[inopt]*/ const char* strCorrelationId = nullptr);
@@ -89,6 +91,10 @@ class CacheClientImpl
     CacheClientStatus DeleteByLastAccessTime(/*[in]*/ const char* lastAccessTime,
                                   /*[inopt]*/ const char* strCorrelationId = nullptr);
 
+    CacheClientStatus GetCacheServerHostnames(
+        /*[outopt]*/ char* strServers,
+        /*[inout] */ uint64_t* nLength) const;
+
     bool IsInitialized() const;
 
   private:
@@ -97,7 +103,7 @@ class CacheClientImpl
     static constexpr ChecksumAlgorithm DEFAULT_CHECKSUM_ALGORITHM = ChecksumAlgorithm::XXHASH32;
     
     std::atomic<bool> m_bInitialized;
-    std::shared_mutex m_clientMutex;
+    mutable std::shared_mutex m_clientMutex;
     bool m_bEnableIB;
     bool m_bEnableCalculateChecksum;
     bool m_bEnableValidateChecksum;
@@ -118,27 +124,28 @@ class CacheClientImpl
     // Friends for testing
     friend class CacheClientTests;
     friend class ConsistentHashingTests;
-    FRIEND_TEST(CacheClientTests, ForceReuseConnections);
-    FRIEND_TEST(CacheClientTests, Initialization);
-    FRIEND_TEST(CacheClientTests, RefreshCacheServersWithDiscoveryEndpoint);
-    FRIEND_TEST(CacheClientTests, DiscoveryEndpointConfigurationValidation);
-    FRIEND_TEST(CacheClientTests, ResilientInitializationWithNetworkFailures);
-    FRIEND_TEST(CacheClientTests, DiscoveryResilience);
+    DACS_FRIEND_TEST(CacheClientTests, ForceReuseConnections);
+    DACS_FRIEND_TEST(CacheClientTests, Initialization);
+    DACS_FRIEND_TEST(CacheClientTests, RefreshCacheServersWithDiscoveryEndpoint);
+    DACS_FRIEND_TEST(CacheClientTests, DiscoveryEndpointConfigurationValidation);
+    DACS_FRIEND_TEST(CacheClientTests, ResilientInitializationWithNetworkFailures);
+    DACS_FRIEND_TEST(CacheClientTests, DiscoveryResilience);
     
     // Checksum validation test friends
-    FRIEND_TEST(CacheClientTests, ChecksumValidationWithXXH32Default);
-    FRIEND_TEST(CacheClientTests, ChecksumValidationSkippedWhenMissingMetadata);
-    FRIEND_TEST(CacheClientTests, DownloadFileWithChecksumMismatch);
-    FRIEND_TEST(CacheClientTests, ChecksumValidationDetectsBitFlipCorruptionXXH32);
-    FRIEND_TEST(CacheClientTests, ChecksumValidationWithCRC32Algorithm);
-    FRIEND_TEST(CacheClientTests, ChecksumValidationDetectsAlgorithmMismatch);
-    FRIEND_TEST(CacheClientTests, ChecksumValidationEdgeCases);
+    DACS_FRIEND_TEST(CacheClientTests, ChecksumValidationWithXXH32Default);
+    DACS_FRIEND_TEST(CacheClientTests, ChecksumValidationSkippedWhenMissingMetadata);
+    DACS_FRIEND_TEST(CacheClientTests, DownloadFileWithChecksumMismatch);
+    DACS_FRIEND_TEST(CacheClientTests, ChecksumValidationDetectsBitFlipCorruptionXXH32);
+    DACS_FRIEND_TEST(CacheClientTests, ChecksumValidationWithCRC32Algorithm);
+    DACS_FRIEND_TEST(CacheClientTests, ChecksumValidationDetectsAlgorithmMismatch);
+    DACS_FRIEND_TEST(CacheClientTests, ChecksumValidationEdgeCases);
 
-    FRIEND_TEST(ConsistentHashingTests, ServerSelectionConsistency);
-    FRIEND_TEST(ConsistentHashingTests, ServerDistribution);
-    FRIEND_TEST(ConsistentHashingTests, ScaleUpDown);
-    FRIEND_TEST(ConsistentHashingTests, ThreadSafety);
-    FRIEND_TEST(ConsistentHashingTests, Performance);
-    FRIEND_TEST(ConsistentHashingTests, DistributionAnalysis);
+    DACS_FRIEND_TEST(ConsistentHashingTests, ServerSelectionConsistency);
+    DACS_FRIEND_TEST(ConsistentHashingTests, ServerDistribution);
+    DACS_FRIEND_TEST(ConsistentHashingTests, ScaleUpDown);
+    DACS_FRIEND_TEST(ConsistentHashingTests, ThreadSafety);
+    DACS_FRIEND_TEST(ConsistentHashingTests, Performance);
+    DACS_FRIEND_TEST(ConsistentHashingTests, DistributionAnalysis);
 };
+
 //---------------------------------------------------------------------------------------------------------------------

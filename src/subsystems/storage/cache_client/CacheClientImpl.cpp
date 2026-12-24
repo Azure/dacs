@@ -27,6 +27,9 @@
 #include <boost/algorithm/string.hpp>
 #include <stdexcept>
 
+#include <cstring>
+#include <limits>
+
 //---------------------------------------------------------------------------------------------------------------------
 using namespace cacheutils;
 using namespace cache;
@@ -58,6 +61,51 @@ CacheClientImpl::CacheClientImpl()
 , m_nMaxBufferSizeBytes(0)
 {
     LOG_INFO("CacheClientImpl constructor called");
+}
+//---------------------------------------------------------------------------------------------------------------------
+CacheClientStatus CacheClientImpl::GetCacheServerHostnames(char* strServers, uint64_t* nLength) const
+{
+    std::shared_lock lock(m_clientMutex);
+    if (nLength == nullptr)
+    {
+        return CacheClientStatus::INVALID_ARGUMENT;
+    }
+    if (!m_bInitialized || !m_spConnectionManager)
+    {
+        return CacheClientStatus::INTERNAL_ERROR;
+    }
+
+    const std::vector<std::string> servers = m_spConnectionManager->GetAllCacheServerHostnames();
+    uint64_t requiredLength = 1;
+    for (const auto& server : servers)
+    {
+        if (server.size() >= std::numeric_limits<uint64_t>::max() - requiredLength)
+        {
+            return CacheClientStatus::INTERNAL_ERROR;
+        }
+        requiredLength += static_cast<uint64_t>(server.size()) + 1;
+    }
+
+    if (strServers == nullptr)
+    {
+        *nLength = requiredLength;
+        return CacheClientStatus::SUCCESS;
+    }
+    if (*nLength < requiredLength)
+    {
+        *nLength = requiredLength;
+        return CacheClientStatus::INVALID_ARGUMENT;
+    }
+
+    char* cursor = strServers;
+    for (const auto& server : servers)
+    {
+        std::memcpy(cursor, server.c_str(), server.size() + 1);
+        cursor += server.size() + 1;
+    }
+    *cursor = '\0';
+    *nLength = requiredLength;
+    return CacheClientStatus::SUCCESS;
 }
 //---------------------------------------------------------------------------------------------------------------------
 CacheClientStatus CacheClientImpl::Initialize(
@@ -237,7 +285,8 @@ CacheClientStatus CacheClientImpl::Upload(
     /*[in]*/ const Metadata* pMetadata,
     /*[in]*/ const char* strEncryptionKey,
     /*[inopt]*/ bool bIgnoreLock,
-    /*[inopt]*/ const char* strCorrelationId)
+    /*[inopt]*/ const char* strCorrelationId,
+    /*[inopt]*/ const char* strTargetServer)
 {
     std::shared_lock lock(m_clientMutex);
     std::string strRandId;
@@ -374,7 +423,9 @@ CacheClientStatus CacheClientImpl::Upload(
 
     auto uploadAttempt = [&]() -> CacheClientStatus
     {
-        const std::string hostname = m_spConnectionManager->GetCacheServerHostname(strCacheKey);
+        const std::string hostname = strTargetServer != nullptr
+            ? std::string(strTargetServer)
+            : m_spConnectionManager->GetCacheServerHostname(strCacheKey);
         if (hostname.empty())
         {
         LOG_DEBUG_REQID("No cache servers available for upload, key: {}. Cache discovery may be in progress.", *uploadRequest, strCacheKey);
@@ -507,7 +558,8 @@ CacheClientStatus CacheClientImpl::Download(
     /*[in]*/ const char* strEncryptionKey,
     /*[inopt]*/ std::size_t nStartOffset,
     /*[inopt]*/ bool bEnableLock,
-    /*[inopt]*/ const char* strCorrelationId)
+    /*[inopt]*/ const char* strCorrelationId,
+    /*[inopt]*/ const char* strTargetServer)
 {
     std::shared_lock lock(m_clientMutex);
     std::string strRandId;
@@ -573,7 +625,9 @@ CacheClientStatus CacheClientImpl::Download(
                     *nLength,
                     bEnableLock);
 
-    const std::string hostname = m_spConnectionManager->GetCacheServerHostname(strCacheKey);
+    const std::string hostname = strTargetServer != nullptr
+        ? std::string(strTargetServer)
+        : m_spConnectionManager->GetCacheServerHostname(strCacheKey);
     if (hostname.empty())
     {
         LOG_DEBUG_REQID("No cache servers available for download, key: {}. Cache discovery may be in progress.", *downloadRequest, strCacheKey);

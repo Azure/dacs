@@ -27,17 +27,17 @@ set(CACHE_SERVER_EXEC CacheServer)
 
 execute_process(
     COMMAND /opt/protobufstatic-3.0.0/bin/protoc
-                --proto_path=${CMAKE_SOURCE_DIR}/src/subsystems/storage/cache_server/snapshot/proto 
-                --cpp_out=${CMAKE_SOURCE_DIR}/src/subsystems/storage/cache_server/snapshot/proto
-                ${CMAKE_SOURCE_DIR}/src/subsystems/storage/cache_server/snapshot/proto/snapshot.proto)
+                --proto_path=${DACS_SOURCE_ROOT}/src/subsystems/storage/cache_server/snapshot/proto
+                --cpp_out=${DACS_SOURCE_ROOT}/src/subsystems/storage/cache_server/snapshot/proto
+                ${DACS_SOURCE_ROOT}/src/subsystems/storage/cache_server/snapshot/proto/snapshot.proto)
 
 file(GLOB CACHE_SERVER_UTILS_SOURCES ./utils/Utils.cpp ./utils/ConfigUtils.cpp)
 
 add_library(CacheServerUtils SHARED ${CACHE_SERVER_UTILS_SOURCES})
 
 target_include_directories(CacheServerUtils PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common
-    ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common/proto/compiled
+    ${DACS_SOURCE_ROOT}/src/subsystems/storage/common
+    ${DACS_SOURCE_ROOT}/src/subsystems/storage/common/proto/compiled
 )
 
 add_dependencies(CacheServerUtils
@@ -45,8 +45,10 @@ add_dependencies(CacheServerUtils
     CacheProto
 )
 
+target_link_libraries(CacheServerUtils PUBLIC CacheProto)
+
 file(GLOB CACHE_SERVER_SOURCES *cpp ./operations/*cpp ./utils/*cpp ./state/*cpp ./infiniband/*cpp
-    ./snapshot/*cpp ./snapshot/proto/*cc ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common/*cpp)
+    ./snapshot/*cpp ./snapshot/proto/*cc ${DACS_SOURCE_ROOT}/src/subsystems/storage/common/*cpp)
 
 set_source_files_properties(Server.cpp PROPERTIES
     COMPILE_DEFINITIONS "BUILD_GIT_COMMIT_HASH=\"${GIT_COMMIT_HASH}\"")
@@ -69,6 +71,7 @@ target_include_directories(${CACHE_SERVER_EXEC} PRIVATE
     ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common
     ${CMAKE_SOURCE_DIR}/src/subsystems/storage/utils
     ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common/proto/compiled
+    ${CMAKE_SOURCE_DIR}/src/subsystems/storage/locator
     ${CMAKE_CURRENT_LIST_DIR}
     ./operations
     ./utils
@@ -88,6 +91,7 @@ SET_TARGET_PROPERTIES(staticprotobuf PROPERTIES
 add_dependencies(${CACHE_SERVER_EXEC}
     StorageCommon
     CacheProto
+    DACSLocator
     diagnostics
     storage_utils
 )
@@ -97,6 +101,7 @@ target_link_libraries(CacheServer
     StorageMetrics
     CacheProto
     storage_utils
+    DACSLocator
     xxhash
     stdc++fs
     dl
@@ -115,44 +120,52 @@ add_custom_command(
     TARGET ${CACHE_SERVER_EXEC} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${CACHE_SERVER_EXEC}> ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
 
-# Cache Server test program
-add_subdirectory(./test/)
+add_executable(DACS::CacheServer ALIAS CacheServer)
 
-# Cache Server unit tests
-enable_testing()
+if(DACS_INSTALL_SDK)
+    install(TARGETS CacheServer
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 
-file(GLOB CACHE_SERVER_TEST_SOURCES ${CACHE_SERVER_SOURCES} ./unittest/*cpp)
-list(FILTER CACHE_SERVER_TEST_SOURCES EXCLUDE REGEX ".*Server\\.cpp$")
+if(DACS_BUILD_TESTS)
+    add_subdirectory(./test/)
+    enable_testing()
 
-add_executable(CacheServerUnitTests ${CACHE_SERVER_TEST_SOURCES})
+    file(GLOB CACHE_SERVER_TEST_SOURCES ${CACHE_SERVER_SOURCES} ./unittest/*cpp)
+    list(FILTER CACHE_SERVER_TEST_SOURCES EXCLUDE REGEX ".*Server\\.cpp$")
 
-target_include_directories(CacheServerUnitTests PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/subsystems/common/native_lib/diagnostics
-    ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common
-    ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common/proto/compiled
-    .
-    ./operations
-    ./utils
-    ./state
-    ./infiniband
-    ./snapshot
-    ./snapshot/proto
-    /opt/protobufstatic-3.0.0/include)
+    add_executable(CacheServerUnitTests ${CACHE_SERVER_TEST_SOURCES})
 
-add_dependencies(CacheServerUnitTests
+    target_include_directories(CacheServerUnitTests PRIVATE
+        ${DACS_SOURCE_ROOT}/src/subsystems/common/native_lib/diagnostics
+        ${DACS_SOURCE_ROOT}/src/subsystems/storage/common
+        ${DACS_SOURCE_ROOT}/src/subsystems/storage/common/proto/compiled
+        ${DACS_SOURCE_ROOT}/src/subsystems/storage/locator
+        .
+        ./operations
+        ./utils
+        ./state
+        ./infiniband
+        ./snapshot
+        ./snapshot/proto
+        /opt/protobufstatic-3.0.0/include)
+
+    add_dependencies(CacheServerUnitTests
         StorageCommon
         CacheProto
+        DACSLocator
         diagnostics
         ${GMOCK_LIBRARY}
         ${GMOCK_MAIN_LIBRARY}
         ${GTEST_LIBRARY}
         ${GTEST_MAIN_LIBRARY}
-        )
+    )
 
-target_link_libraries(CacheServerUnitTests
+    target_link_libraries(CacheServerUnitTests
         StorageCommon
         StorageMetrics
         CacheProto
+        DACSLocator
         pthread
         ibverbs
         crypto
@@ -167,30 +180,31 @@ target_link_libraries(CacheServerUnitTests
         ${GTEST_LIBRARY}
         ${GTEST_MAIN_LIBRARY}
         -L${DEP_INSTALL_DIR}/lib
-        )
+    )
 
-add_test(NAME CacheServerUnitTests COMMAND CacheServerUnitTests)
+    add_test(NAME CacheServerUnitTests COMMAND CacheServerUnitTests)
 
-add_executable(CacheServerIntegrationTests
-    ./integrationtest/CacheServerExitHandlingTest.cpp
-    ./integrationtest/ProcessTestUtils.cpp
-    ./snapshot/proto/snapshot.pb.cc)
+    add_executable(CacheServerIntegrationTests
+        ./integrationtest/CacheServerExitHandlingTest.cpp
+        ./integrationtest/ProcessTestUtils.cpp
+        ./snapshot/proto/snapshot.pb.cc)
 
-target_include_directories(CacheServerIntegrationTests PRIVATE
-    ./utils
-    ./snapshot/proto
-    ${CMAKE_SOURCE_DIR}/src/subsystems/storage/common/proto/compiled
-    /opt/protobufstatic-3.0.0/include)
+    target_include_directories(CacheServerIntegrationTests PRIVATE
+        ./utils
+        ./snapshot/proto
+        ${DACS_SOURCE_ROOT}/src/subsystems/storage/common/proto/compiled
+        /opt/protobufstatic-3.0.0/include)
 
-add_dependencies(CacheServerIntegrationTests ${CACHE_SERVER_EXEC} CacheProto)
-target_compile_definitions(CacheServerIntegrationTests PRIVATE
-    CACHESERVER_BINARY_PATH="$<TARGET_FILE:${CACHE_SERVER_EXEC}>")
-target_link_libraries(CacheServerIntegrationTests PRIVATE
-    CacheProto
-    staticprotobuf
-    pthread
-    ${GTEST_LIBRARY}
-    ${GTEST_MAIN_LIBRARY})
+    add_dependencies(CacheServerIntegrationTests ${CACHE_SERVER_EXEC} CacheProto)
+    target_compile_definitions(CacheServerIntegrationTests PRIVATE
+        CACHESERVER_BINARY_PATH="$<TARGET_FILE:${CACHE_SERVER_EXEC}>")
+    target_link_libraries(CacheServerIntegrationTests PRIVATE
+        CacheProto
+        staticprotobuf
+        pthread
+        ${GTEST_LIBRARY}
+        ${GTEST_MAIN_LIBRARY})
 
-add_test(NAME CacheServerIntegrationTests COMMAND CacheServerIntegrationTests)
-set_tests_properties(CacheServerIntegrationTests PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME CacheServerIntegrationTests COMMAND CacheServerIntegrationTests)
+    set_tests_properties(CacheServerIntegrationTests PROPERTIES LABELS integration TIMEOUT 120)
+endif()
