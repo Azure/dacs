@@ -187,9 +187,9 @@ azure-storage-blob==12.31.1 \
     --hash=sha256:0d6e5b860a1357efc602db04cfa7c9950ac86126edcf7db89320cde281555fe5 \
     --hash=sha256:9e012d5f4ab658b7cb8a4581329d7a7aa2bf5f39b4d63baeefaae7f9e90fe6f0
     # via -r dacs-client.in
-blobfile==3.3.0 \
-    --hash=sha256:98bd9fafed8d0175d315a5b605680f522949057e16cb4932b07ce5a5f67e8985 \
-    --hash=sha256:b87b00a0448c6111683d7eef011d02c03e808bef0928149fde2b5fa3a22ba753
+blobfile==4.0.0 \
+    --hash=sha256:484bca62b142994b32e257a34cd9405418acc74ca845cc0b95bfef468dd2221c \
+    --hash=sha256:d058a569cc0911eddc3fe6814e756b64bf412c2133f2755d46367486b0cee186
     # via -r dacs-client.in
 boostedblob==1.1.0 \
     --hash=sha256:878d3c331ce61df57626d089bc6009713d7d89c6b2875bf27070d6cd1069d09d \

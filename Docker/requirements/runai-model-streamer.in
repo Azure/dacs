@@ -6,4 +6,4 @@ runai-model-streamer-azure==0.17.3
 # PyTorch requires setuptools at runtime; keep a patched standalone copy.
 setuptools>=84.1.0
 # CPU-only build (no CUDA dependencies).
-torch==2.14.0+cpu
+torch==2.16.0
