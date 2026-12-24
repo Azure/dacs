@@ -28,7 +28,8 @@ RUN CGO_ENABLED=1 GOTOOLCHAIN=local go build -o /out/blobfuse2
 
 # Install Python dependencies into a virtualenv in a separate stage, then remove
 # pip so the installer and its vendored dependencies never reach the runtime
-# image. Use the runtime base image so the venv's interpreter path matches.
+# image. The venv is built on the pinned Python 3.12 runtime at
+# /opt/client-python, which the runtime stage copies to the same path.
 FROM mcr.microsoft.com/mirror/docker/library/ubuntu:22.04@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb AS python-builder
 ARG UBUNTU_ARCHIVE_MIRROR=""
 RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
@@ -36,20 +37,27 @@ RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
     fi && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-    python3 python3-venv python3-dev build-essential libopenmpi-dev && \
+    ca-certificates curl build-essential libopenmpi-dev && \
     rm -rf /var/lib/apt/lists/*
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+COPY install-client-python.sh /tmp/install-client-python.sh
+RUN bash /tmp/install-client-python.sh && rm /tmp/install-client-python.sh
 COPY requirements/cache-client.txt requirements/runai-model-streamer.txt /tmp/requirements/
 # Install both lock files in one resolver run so conflicting pins fail the build.
+# Then remove pip from the venv and from the base interpreter, including the
+# wheel ensurepip would reinstall it from.
 RUN --mount=type=secret,id=pip_index_url,required=false \
     if [ -f /run/secrets/pip_index_url ]; then \
         export PIP_INDEX_URL="$(cat /run/secrets/pip_index_url)"; \
     fi && \
-    python3 -m venv /opt/cache-client-python && \
+    /opt/client-python/bin/python3 -m venv /opt/cache-client-python && \
     /opt/cache-client-python/bin/python -m pip install --no-cache-dir --require-hashes \
         -r /tmp/requirements/cache-client.txt \
         -r /tmp/requirements/runai-model-streamer.txt && \
     /opt/cache-client-python/bin/python -m pip check && \
-    /opt/cache-client-python/bin/python -m pip uninstall --yes pip
+    /opt/cache-client-python/bin/python -m pip uninstall --yes pip && \
+    /opt/client-python/bin/python3 -m pip uninstall --yes pip && \
+    rm -f /opt/client-python/lib/python3.*/ensurepip/_bundled/pip-*.whl
 
 FROM mcr.microsoft.com/mirror/docker/library/ubuntu:22.04@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb AS runtime
 
@@ -66,7 +74,7 @@ RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
     apt-get update && \
     apt-get upgrade -yq && \
     apt-get install -yq \
-    python3 \
+    ca-certificates \
     libjsoncpp-dev \
     libcurl4-openssl-dev \
     libibverbs-dev \
@@ -102,8 +110,10 @@ RUN if [ -n "${UBUNTU_ARCHIVE_MIRROR}" ]; then \
 
 # Workloads use this preinstalled environment; it has no package installer.
 # SSH sessions started by the MPI operator take PATH from /etc/environment.
+COPY --from=python-builder /opt/client-python /opt/client-python
 COPY --from=python-builder /opt/cache-client-python /opt/cache-client-python
 ENV PATH="/opt/cache-client-python/bin:${PATH}"
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 RUN sed -i 's|^PATH="|PATH="/opt/cache-client-python/bin:|' /etc/environment && \
     grep -q '^PATH="/opt/cache-client-python/bin:' /etc/environment
 

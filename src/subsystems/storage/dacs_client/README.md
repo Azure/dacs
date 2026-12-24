@@ -930,7 +930,7 @@ The wheel is built by the helper script
    [6.8.0 can produce invalid `DT_NEEDED` and `RPATH` entries](https://github.com/pypa/auditwheel/issues/722),
    causing repaired wheels to fail when imported.
 
-Regenerate all Python lock files with Python 3.10 and the locked compiler
+Regenerate non-client Python lock files with Python 3.10 and the locked compiler
 environment:
 
 ```bash
@@ -940,6 +940,12 @@ python -m pip install --require-hashes \
   -r .pipelines/requirements/compile.txt
 ./.pipelines/scripts/update-python-requirements.sh
 ```
+
+For the three lock files under `Docker/requirements`, create the same compiler
+environment with Python 3.12 and run
+`./.pipelines/scripts/update-python-requirements.sh --client`. The client images
+that consume these locks install a pinned Python 3.12 runtime without changing
+the Ubuntu 22.04 base or the published wheel's build environment.
 
 ### Build via the helper script (recommended)
 

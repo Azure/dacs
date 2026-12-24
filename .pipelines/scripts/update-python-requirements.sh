@@ -18,25 +18,37 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPOSITORY_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-readonly PIP_TOOLS_VERSION=7.6.1
+readonly PIP_TOOLS_VERSION=7.7.0
 readonly MINIMUM_PIP_MAJOR_VERSION=26
-readonly PYTHON_VERSION=3.10
 readonly PYPI_INDEX_URL=https://pypi.org/simple
 readonly PYPI_UPLOAD_DELAY=P7D
 readonly PYTORCH_CPU_INDEX_URL=https://download.pytorch.org/whl/cpu
 readonly RUNAI_REQUIREMENTS="Docker/requirements/runai-model-streamer.in"
-readonly REQUIREMENT_INPUTS=(
+readonly OTHER_REQUIREMENT_INPUTS=(
     ".github/workflows/linter-requirements.in"
     ".pipelines/requirements/compile.in"
-    "Docker/requirements/cache-client.in"
-    "Docker/requirements/dacs-client.in"
-    "$RUNAI_REQUIREMENTS"
     "src/images/native-build/requirements.in"
     ".pipelines/requirements/python-build.in"
     "src/subsystems/storage/dacs_client/requirements-test.in"
     "src/subsystems/storage/storage_intercept/integration_tests/requirements.in"
     "src/subsystems/storage/stress_tests/container/requirements.in"
 )
+readonly CLIENT_REQUIREMENT_INPUTS=(
+    "Docker/requirements/cache-client.in"
+    "Docker/requirements/dacs-client.in"
+    "$RUNAI_REQUIREMENTS"
+)
+
+if [[ $# -eq 0 ]]; then
+    PYTHON_VERSION=3.10
+    REQUIREMENT_INPUTS=("${OTHER_REQUIREMENT_INPUTS[@]}")
+elif [[ $# -eq 1 && "$1" == "--client" ]]; then
+    PYTHON_VERSION=3.12
+    REQUIREMENT_INPUTS=("${CLIENT_REQUIREMENT_INPUTS[@]}")
+else
+    echo "Usage: $0 [--client]" >&2
+    exit 2
+fi
 
 installed_python_version="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
 if [[ "$installed_python_version" != "$PYTHON_VERSION" ]]; then
