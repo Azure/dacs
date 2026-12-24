@@ -42,6 +42,7 @@ class CacheManager
     FRIEND_TEST(CacheManagerTest, DuplicateUploadCannotReplaceCommittedFile);
     FRIEND_TEST(CacheManagerTest, ExistingFileWithoutCompletedMetadataFailsCommit);
     FRIEND_TEST(CacheManagerTest, ConcurrentDuplicateUploadsPublishOneMatchingFile);
+    FRIEND_TEST(CacheManagerTest, ConcurrentDuplicateUploadsReportFileExistsAndKeepConnection);
     FRIEND_TEST(CacheManagerTest, FailedDuplicateUploadCannotResetCommittedFile);
     FRIEND_TEST(CacheManagerTest, TestEviction);
     FRIEND_TEST(CacheManagerTest, TestDynamicEviction);

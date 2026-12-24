@@ -20,6 +20,8 @@
 #include "Constants.h"
 #include "Utils.h"
 #include "Logger.h"
+#include "MockConnection.h"
+#include "UploadRequest.h"
 #include <barrier>
 #include <cerrno>
 #include <fstream>
@@ -254,6 +256,58 @@ TEST_F(CacheManagerTest, ConcurrentDuplicateUploadsPublishOneMatchingFile)
     }
     CacheManager::GetInstance().ResetCacheInfo(fileName, fileSize);
     remove(GetCachePath(fileName).c_str());
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, ConcurrentDuplicateUploadsReportFileExistsAndKeepConnection)
+{
+    // A duplicate can pass UploadFile's COMPLETED pre-check and then lose InitCacheInfo to an upload
+    // that completed in between. It must still drain its data and report FILE_EXISTS.
+    const std::string fileName = "/test/concurrentDuplicateUploadInit";
+    constexpr size_t kUploaders = 4;
+    constexpr int kIterations = 2000;
+
+    cache::UploadRequest uploadRequest;
+    uploadRequest.set_filename(fileName);
+    uploadRequest.set_filesize(0);
+    uploadRequest.set_ignorelock(true);
+
+    for (int iteration = 0; iteration < kIterations; iteration++)
+    {
+        RESET_CACHE_MANAGER();
+        std::vector<ResponseCode> responses(kUploaders, ResponseCode::NOT_SET);
+        std::vector<char> connectionUsable(kUploaders, 0);
+        std::barrier startBarrier(static_cast<std::ptrdiff_t>(kUploaders));
+        std::vector<std::thread> uploadThreads;
+        for (size_t uploadIndex = 0; uploadIndex < kUploaders; uploadIndex++)
+        {
+            uploadThreads.emplace_back([&, uploadIndex]() {
+                MockConnection connection;
+                size_t fileSize = 0;
+                startBarrier.arrive_and_wait();
+                connectionUsable[uploadIndex] = UploadFile(connection, uploadRequest, responses[uploadIndex], fileSize);
+            });
+        }
+        for (auto& uploadThread : uploadThreads)
+        {
+            uploadThread.join();
+        }
+
+        size_t successCount = 0;
+        for (size_t uploadIndex = 0; uploadIndex < kUploaders; uploadIndex++)
+        {
+            ASSERT_TRUE(connectionUsable[uploadIndex]) << "iteration " << iteration;
+            if (responses[uploadIndex] == ResponseCode::SUCCESS)
+            {
+                successCount++;
+            }
+            else
+            {
+                ASSERT_EQ(responses[uploadIndex], ResponseCode::INVALID_TRANSITION) << "iteration " << iteration;
+            }
+        }
+        ASSERT_EQ(successCount, 1U) << "iteration " << iteration;
+    }
+    RESET_CACHE_MANAGER();
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(CacheManagerTest, FailedDuplicateUploadCannotResetCommittedFile)
