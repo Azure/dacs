@@ -180,7 +180,9 @@ string FileNameEncode(const string& fileName)
     std::stringstream ss;
     for(size_t i = 0; i < fileName.size(); i++)
     {
-        ss << std::setfill('0') << std::setw(2) << std::hex << static_cast<int>(fileName[i]);
+        // Go through unsigned char so that bytes >= 0x80 are not sign-extended where char is signed
+        ss << std::setfill('0') << std::setw(2) << std::hex
+           << static_cast<unsigned int>(static_cast<unsigned char>(fileName[i]));
     }
 
     return ss.str();
