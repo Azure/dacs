@@ -1,4 +1,4 @@
-go 1.26.7
+go 1.27.0
 
 // Workspace keeps all DACS Go modules on a consistent toolchain and lets
 // Dependabot update them together from the repository root.
