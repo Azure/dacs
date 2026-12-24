@@ -24,6 +24,7 @@
 #include <cerrno>
 #include <fstream>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 //---------------------------------------------------------------------------------------------------------------------
 CacheManagerTest::CacheManagerTest()
@@ -374,6 +375,70 @@ TEST_F(CacheManagerTest, RembemberPendingGroupIdDeletionAfterSnapshotLoad)
     ASSERT_EQ(CacheManager::GetInstance().m_groupIdQueue.front(), "testGroup1");
     CacheManager::GetInstance().m_groupIdQueue.pop();
     ASSERT_EQ(CacheManager::GetInstance().m_groupIdQueue.front(), "testGroup2");
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, ScanForSnapshotConsistencyDeletesFilesOfExpiredEntries)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string expiredFile = "/test/scanConsistency/expired";
+    const std::string expiredLockedFile = "/test/scanConsistency/expiredLocked";
+    const std::string validFile = "/test/scanConsistency/valid";
+    const std::string payload = "cached bytes";
+    const google::protobuf::Map<std::string, std::string> emptyMetadata;
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    const auto uploadFile = [&](const std::string& fileName, uint32_t expirySeconds)
+    {
+        const std::string tempFile = GetCacheTempPath(fileName);
+        std::ofstream(tempFile) << payload;
+        EXPECT_TRUE(cacheManager.InitCacheInfo(fileName, true /* ignore lock */, payload.size()));
+        return cacheManager.CommitCacheFile(fileName, tempFile, payload.size(), emptyMetadata, expirySeconds, "");
+    };
+    ASSERT_EQ(uploadFile(expiredFile, 3600), CacheManager::CommitResult::SUCCESS);
+    ASSERT_EQ(uploadFile(expiredLockedFile, 3600), CacheManager::CommitResult::SUCCESS);
+    ASSERT_EQ(uploadFile(validFile, 3600), CacheManager::CommitResult::SUCCESS);
+
+    std::shared_ptr<snapshot::Snapshot> snapshot = cacheManager.TakeSnapshot();
+    ASSERT_NE(snapshot, nullptr);
+
+    // Make two entries expire while the server is down, so InitializeFromSnapshot skips them
+    int expiredEntries = 0;
+    for (auto& bucket : *snapshot->mutable_buckets())
+    {
+        for (auto& entry : *bucket.mutable_entries())
+        {
+            if (entry.filename() == expiredFile || entry.filename() == expiredLockedFile)
+            {
+                entry.set_expirytimestamp(static_cast<uint64_t>(time(NULL) - 60));
+                expiredEntries++;
+            }
+        }
+    }
+    ASSERT_EQ(expiredEntries, 2);
+
+    RESET_CACHE_MANAGER();
+    cacheManager.InitializeFromSnapshot(*snapshot);
+
+    // When the scan runs in the background, a download can take the lock for a key before the scan reaches it
+    cacheManager.GetAndInitCacheInfo(expiredLockedFile);
+    cacheManager.ScanForSnapshotConsistency(*snapshot);
+
+    // The files of the skipped entries are deleted, the loaded entry keeps its file
+    ValidateCacheEntryNotExists(expiredFile);
+    EXPECT_NE(access(GetCachePath(expiredFile).c_str(), F_OK), 0);
+    EXPECT_NE(access(GetCachePath(expiredLockedFile).c_str(), F_OK), 0);
+    EXPECT_EQ(access(GetCachePath(validFile).c_str(), F_OK), 0);
+    EXPECT_EQ(cacheManager.GetCacheInfo(validFile).m_status, CacheManager::CacheStatus::COMPLETED);
+    EXPECT_EQ(cacheManager.m_totalCachedSize.load(), payload.size());
+
+    // The keys can be cached again
+    EXPECT_EQ(uploadFile(expiredFile, 0), CacheManager::CommitResult::SUCCESS);
+    EXPECT_EQ(uploadFile(expiredLockedFile, 0), CacheManager::CommitResult::SUCCESS);
+    EXPECT_EQ(cacheManager.m_totalCachedSize.load(), 3 * payload.size());
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(CacheManagerTest, TestParseTimeIntervalString)
