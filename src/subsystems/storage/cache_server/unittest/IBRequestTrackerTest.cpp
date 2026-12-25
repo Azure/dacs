@@ -679,7 +679,7 @@ TEST_F(IBRequestTrackerTest, MalformedOrUnsupportedUnsentRequestIsNotSuccessful)
     }
 }
 //---------------------------------------------------------------------------------------------------------------------
-TEST_F(IBRequestTrackerTest, LocalFailureAfterNonfinalHeaderUsesFinalApplicationError)
+TEST_F(IBRequestTrackerTest, DownloadOfMissingCacheFileRecordsNotFoundResponse)
 {
     const std::string filename = "tracker-missing-download";
     auto& cacheManager = CacheManager::GetInstance();
@@ -690,14 +690,15 @@ TEST_F(IBRequestTrackerTest, LocalFailureAfterNonfinalHeaderUsesFinalApplication
     request.mutable_downloadrequest()->set_filename(filename);
     auto state = State(Request::TYPE_NOT_SET, ResponseCode::SUCCESS, 123);
     CompletingIBConnection connection(m_tracker, state, Frame(request));
-    auto* counter = Counter(Transport::Ib, Request::kDownloadrequest, ResponseCode::INTERNAL_ERROR);
+    auto* counter = Counter(Transport::Ib, Request::kDownloadrequest, ResponseCode::INVALID_TRANSITION);
     const auto count = counter->Value();
     const auto before = SuccessfulSamples(Transport::Ib, Request::kDownloadrequest);
-    EXPECT_FALSE(HandleRequest(connection, state.requestType, state.responseCode, state.fileSize));
+    EXPECT_TRUE(HandleRequest(connection, state.requestType, state.responseCode, state.fileSize));
     EXPECT_EQ(state.fileSize, 0u);
-    EXPECT_FALSE(connection.WasResponseSendPosted());
-    EXPECT_EQ(state.responseCode, ResponseCode::INTERNAL_ERROR);
-    m_tracker.RecordRequestProcessingCompletion(state, false);
+    EXPECT_TRUE(connection.WasResponseSendPosted());
+    EXPECT_EQ(state.responseCode, ResponseCode::INVALID_TRANSITION);
+    EXPECT_DOUBLE_EQ(counter->Value(), count + 1);
+    m_tracker.RecordRequestProcessingCompletion(state, connection.WasResponseSendPosted());
     EXPECT_DOUBLE_EQ(counter->Value(), count + 1);
     ExpectNoSuccessfulSamples(before);
 }

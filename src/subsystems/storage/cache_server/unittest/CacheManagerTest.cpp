@@ -15,8 +15,12 @@
 #include <stdlib.h>
 #include <algorithm>
 #include <fstream>
+#include <unistd.h>
 #include "CacheManagerTest.h"
 #include "CacheManager.h"
+#include "DownloadRequest.h"
+#include "MockConnection.h"
+#include "ConnectionUtils.h"
 #include "Constants.h"
 #include "Utils.h"
 #include "Logger.h"
@@ -747,5 +751,269 @@ TEST_F(CacheManagerTest, ScanForSnapshotConsistencyIgnoresEntriesNotInIndex)
     // Entries that are not in the index must not be subtracted from the cached size again
     ValidateCacheEntry(presentFile, 200, 0, "");
     ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 200ULL);
+}
+//---------------------------------------------------------------------------------------------------------------------
+namespace
+{
+    // Records what a download writes to the connection
+    class RecordingConnection : public MockConnection
+    {
+    public:
+        int Write(char* buffer, int size) override
+        {
+            m_writes.emplace_back(buffer, static_cast<size_t>(size));
+            return size;
+        }
+
+        int WriteFinal(char* buffer, int size) override
+        {
+            m_finalWrites.emplace_back(buffer, static_cast<size_t>(size));
+            return size;
+        }
+
+        bool Sendfile(int, uint64_t offset, uint64_t length) override
+        {
+            m_sendfiles.emplace_back(offset, length);
+            return true;
+        }
+
+        std::vector<std::string> m_writes;
+        std::vector<std::string> m_finalWrites;
+        std::vector<std::pair<uint64_t, uint64_t>> m_sendfiles;
+    };
+
+    // Parses a length-prefixed DownloadResponse written by the server
+    cache::DownloadResponse ParseDownloadResponse(std::string message)
+    {
+        cache::DownloadResponse response;
+        if (message.size() < static_cast<size_t>(REQUEST_METADATA_SIZE))
+        {
+            ADD_FAILURE() << "response too short: " << message.size();
+            return response;
+        }
+        EXPECT_EQ(ConvertBytesToInt(message.data(), REQUEST_METADATA_SIZE), message.size() - REQUEST_METADATA_SIZE);
+        EXPECT_TRUE(response.ParseFromString(message.substr(REQUEST_METADATA_SIZE)));
+        return response;
+    }
+
+    cache::DownloadRequest MakeDownloadRequest(
+        const std::string& fileName, uint64_t offset, uint64_t length, bool enableLock = false)
+    {
+        cache::DownloadRequest request;
+        request.set_filename(fileName);
+        request.set_offset(offset);
+        request.set_length(length);
+        request.set_enablelock(enableLock);
+        return request;
+    }
+} // namespace
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, DownloadOfMissingCacheFileReleasesEntrySize)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string fileName = "/test/downloadMissingCacheFile/partial";
+    const uint64_t fileSize = 4 * 1024 * 1024;
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    // A completed cache entry whose cache file is missing on disk
+    AddCacheEntry(fileName, fileSize, 0, "");
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), fileSize);
+
+    // Partial download of the first 1 MiB
+    MockConnection connection;
+    ResponseCode responseCode = ResponseCode::NOT_SET;
+    std::size_t downloadedSize = 0;
+    ASSERT_TRUE(DownloadFile(connection, MakeDownloadRequest(fileName, 0, 1024 * 1024), responseCode, downloadedSize));
+    ASSERT_EQ(responseCode, ResponseCode::INVALID_TRANSITION);
+
+    // The entry is removed and its full size is released, not just the requested length
+    ValidateCacheEntryNotExists(fileName);
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 0ULL);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, DownloadOfMissingCacheFileRepliesNotFound)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const uint64_t fileSize = 4 * 1024 * 1024;
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    for (bool enableLock : {false, true})
+    {
+        SCOPED_TRACE(enableLock ? "with lock" : "without lock");
+        const std::string fileName =
+            std::string("/test/downloadMissingCacheFile/notFound/") + (enableLock ? "lock" : "noLock");
+
+        // A completed cache entry whose cache file is missing on disk
+        AddCacheEntry(fileName, fileSize, 0, "");
+
+        RecordingConnection connection;
+        ResponseCode responseCode = ResponseCode::NOT_SET;
+        std::size_t downloadedSize = 1;
+        cache::DownloadRequest request = MakeDownloadRequest(fileName, 0, 0, enableLock);
+        request.set_requestid("missing-cache-file");
+
+        // The client gets a complete response, so the connection can be reused
+        ASSERT_TRUE(DownloadFile(connection, request, responseCode, downloadedSize));
+        ASSERT_EQ(responseCode, ResponseCode::INVALID_TRANSITION);
+        ASSERT_EQ(downloadedSize, 0U);
+
+        // A single final NOT_FOUND response, without a SUCCESS response before it or file data after it
+        ASSERT_TRUE(connection.m_writes.empty());
+        ASSERT_TRUE(connection.m_sendfiles.empty());
+        ASSERT_EQ(connection.m_finalWrites.size(), 1U);
+        const cache::DownloadResponse response = ParseDownloadResponse(connection.m_finalWrites[0]);
+        ASSERT_EQ(response.result(), cache::DownloadResponse::NOT_FOUND);
+        ASSERT_EQ(response.filesize(), 0U);
+        ASSERT_EQ(response.requestid(), "missing-cache-file");
+
+        ValidateCacheEntryNotExists(fileName);
+    }
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 0ULL);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, DownloadOfUnopenableCacheFileRepliesInternalError)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string fileName = "/test/downloadUnopenableCacheFile";
+    const uint64_t fileSize = 4096;
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    AddCacheEntry(fileName, fileSize, 0, "");
+
+    // A symlink to itself makes open() fail with ELOOP rather than ENOENT, even as root
+    const std::string cachePath = GetCachePath(fileName);
+    ASSERT_EQ(symlink(cachePath.c_str(), cachePath.c_str()), 0);
+
+    RecordingConnection connection;
+    ResponseCode responseCode = ResponseCode::NOT_SET;
+    std::size_t downloadedSize = 0;
+    ASSERT_TRUE(DownloadFile(connection, MakeDownloadRequest(fileName, 0, 0), responseCode, downloadedSize));
+    ASSERT_EQ(responseCode, ResponseCode::INTERNAL_ERROR);
+
+    ASSERT_TRUE(connection.m_writes.empty());
+    ASSERT_TRUE(connection.m_sendfiles.empty());
+    ASSERT_EQ(connection.m_finalWrites.size(), 1U);
+    const cache::DownloadResponse response = ParseDownloadResponse(connection.m_finalWrites[0]);
+    ASSERT_EQ(response.result(), cache::DownloadResponse::INTERNAL_ERROR);
+    ASSERT_EQ(response.filesize(), 0U);
+
+    // Only a missing cache file removes the entry
+    ValidateCacheEntry(fileName, fileSize, 0, "");
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), fileSize);
+
+    unlink(cachePath.c_str());
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, DownloadOfCachedFileSendsResponseThenFile)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string fileName = "/test/downloadCachedFile";
+    const uint64_t fileSize = 4096;
+    const uint64_t offset = 1024;
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    AddCacheEntry(fileName, fileSize, 0, "");
+    {
+        std::ofstream cacheFile(GetCachePath(fileName), std::ios::binary);
+        cacheFile << std::string(fileSize, 'x');
+        ASSERT_TRUE(cacheFile.good());
+    }
+
+    RecordingConnection connection;
+    ResponseCode responseCode = ResponseCode::NOT_SET;
+    std::size_t downloadedSize = 0;
+    ASSERT_TRUE(DownloadFile(connection, MakeDownloadRequest(fileName, offset, 0), responseCode, downloadedSize));
+    ASSERT_EQ(responseCode, ResponseCode::SUCCESS);
+    ASSERT_EQ(downloadedSize, fileSize - offset);
+
+    // The SUCCESS response, then the file data from the requested offset
+    ASSERT_TRUE(connection.m_finalWrites.empty());
+    ASSERT_EQ(connection.m_writes.size(), 1U);
+    const cache::DownloadResponse response = ParseDownloadResponse(connection.m_writes[0]);
+    ASSERT_EQ(response.result(), cache::DownloadResponse::SUCCESS);
+    ASSERT_EQ(response.filesize(), fileSize - offset);
+    ASSERT_EQ(connection.m_sendfiles.size(), 1U);
+    ASSERT_EQ(connection.m_sendfiles[0], std::make_pair(offset, fileSize - offset));
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, RemoveCompletedCacheInfoIgnoresMissingAndStartedEntries)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string completedFile = "/test/removeCompletedCacheInfo/completed";
+    const std::string startedFile = "/test/removeCompletedCacheInfo/started";
+    const std::string missingFile = "/test/removeCompletedCacheInfo/missing";
+    const std::string groupId = "removeCompletedCacheInfoGroup";
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+
+    AddCacheEntry(completedFile, 100, 0, groupId);
+    ASSERT_TRUE(cacheManager.InitCacheInfo(startedFile, true /* ignore lock */, 200));
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 300ULL);
+
+    // Entries that are not in the index or not completed are left alone
+    ASSERT_FALSE(cacheManager.RemoveCompletedCacheInfo(missingFile));
+    ASSERT_FALSE(cacheManager.RemoveCompletedCacheInfo(startedFile));
+    ASSERT_EQ(cacheManager.GetCacheInfo(startedFile).m_status, CacheManager::CacheStatus::STARTED);
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 300ULL);
+
+    // A completed entry is removed from the index and the group ID map, and its size is released
+    ASSERT_TRUE(cacheManager.RemoveCompletedCacheInfo(completedFile));
+    ValidateCacheEntryNotExists(completedFile);
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 200ULL);
+    const auto& groupMap = cacheManager.m_vCacheGroupIDMap[GetHashBucket(groupId)];
+    const auto groupIter = groupMap.find(groupId);
+    if (groupIter != groupMap.end())
+    {
+        ASSERT_EQ(std::find(groupIter->second.begin(), groupIter->second.end(), completedFile),
+                  groupIter->second.end());
+    }
+
+    // Removing it again is a no-op
+    ASSERT_FALSE(cacheManager.RemoveCompletedCacheInfo(completedFile));
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 200ULL);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, RemoveCompletedCacheInfoKeepsEntryWithCacheFile)
+{
+    CacheManager& cacheManager = CacheManager::GetInstance();
+    const std::string fileName = "/test/removeCompletedCacheInfo/uploadedAgain";
+    const std::string cachePath = GetCachePath(fileName);
+
+    // Hold the eviction thread mutex for the whole test so eviction cannot change the index
+    std::lock_guard<std::mutex> evictionLock(cacheManager.m_mutexEviction);
+    RESET_CACHE_MANAGER();
+    ResetCacheFolder();
+
+    // The file was uploaded again after a download found it missing
+    AddCacheEntry(fileName, 100, 0, "");
+    std::ofstream(cachePath) << std::string(100, 'x');
+
+    ASSERT_FALSE(cacheManager.RemoveCompletedCacheInfo(fileName));
+    ValidateCacheEntry(fileName, 100, 0, "");
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 100ULL);
+
+    // Without the cache file, the entry is removed
+    ASSERT_EQ(unlink(cachePath.c_str()), 0);
+    ASSERT_TRUE(cacheManager.RemoveCompletedCacheInfo(fileName));
+    ValidateCacheEntryNotExists(fileName);
+    ASSERT_EQ(cacheManager.m_totalCachedSize.load(), 0ULL);
 }
 //---------------------------------------------------------------------------------------------------------------------

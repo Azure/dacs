@@ -47,6 +47,12 @@ class CacheManager
     FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
     FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyRemovesEntriesMissingOnDisk);
     FRIEND_TEST(CacheManagerTest, ScanForSnapshotConsistencyIgnoresEntriesNotInIndex);
+    FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileReleasesEntrySize);
+    FRIEND_TEST(CacheManagerTest, DownloadOfMissingCacheFileRepliesNotFound);
+    FRIEND_TEST(CacheManagerTest, DownloadOfUnopenableCacheFileRepliesInternalError);
+    FRIEND_TEST(CacheManagerTest, DownloadOfCachedFileSendsResponseThenFile);
+    FRIEND_TEST(CacheManagerTest, RemoveCompletedCacheInfoIgnoresMissingAndStartedEntries);
+    FRIEND_TEST(CacheManagerTest, RemoveCompletedCacheInfoKeepsEntryWithCacheFile);
 
     public:
         static CacheManager& GetInstance();
@@ -113,6 +119,12 @@ class CacheManager
         bool ResetCacheInfo(
             /*[in] */ const std::string& fileName,
             /*[in] */ uint64_t fileSize);
+
+        // Remove a completed cache entry whose cache file is missing on disk, and release its size.
+        // Does nothing and returns false if the entry is not in the index, is not completed or has a cache
+        // file, for example because it was evicted or uploaded again after the caller looked it up.
+        bool RemoveCompletedCacheInfo(
+            /*[in] */ const std::string& fileName);
 
         // May be called with the commit lock held; only acquires the cache-map lock.
         void AbortCacheUpload(
@@ -200,6 +212,12 @@ class CacheManager
             const ::google::protobuf::Map<std::string, std::string>& metadata,
             uint32_t cacheExpirySeconds,
             const std::string& groupId);
+
+        // Remove an entry from the TTL map, the group ID map and the cache index.
+        // The caller must hold m_vCacheInfoMapMutex[index].
+        void EraseCacheInfo(
+            /*[in] */ unsigned int index,
+            /*[in] */ std::unordered_map<std::string, CacheInfo>::iterator iter);
 
         // Delete file path from local disk
         void DeleteFile(
