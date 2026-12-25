@@ -59,6 +59,12 @@ kubectl get nodes --show-labels | grep dacs.azure.com/processing-unit
 Customize the node selector in the Cache manifest using `spec.nodeSelectorKey`
 and `spec.nodeSelectorValue`.
 
+> [!IMPORTANT]
+> `spec.nodeSelectorValue` defaults to `gpu`. To run cache servers on nodes
+> labeled `cpu` as shown above, set `nodeSelectorValue: cpu` in your Cache
+> manifest, as the [example manifests](src/subsystems/cache-controller/charts/dacs/examples/cache)
+> do. Otherwise, the pods stay in `Pending` unless other nodes are labeled `gpu`.
+
 ### Published artifacts
 
 The published DACS OCI charts and images at `dacstest.azurecr.io` are publicly
@@ -330,6 +336,10 @@ Check pod events and node labels:
 kubectl describe pod <cache-name>-0 -n cache-server
 kubectl get nodes --show-labels | grep dacs.azure.com/processing-unit
 ```
+
+If the pods do not match any node, check that `spec.nodeSelectorKey` and
+`spec.nodeSelectorValue` in the Cache match your node labels. When
+`nodeSelectorValue` is omitted, it defaults to `gpu`.
 
 ### NVMe RAID Setup Fails
 
