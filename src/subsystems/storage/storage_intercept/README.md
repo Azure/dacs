@@ -209,6 +209,11 @@ remoteBlobUploadChecksumEnabled [true or false - With the SDK client, calculate 
 remoteBlobChecksumRetryMaxAttempts [Max download attempts on a CRC64 mismatch before failing; transient in-transit corruption self-heals on re-download. Only applies when remoteBlobChecksumEnabled. default - 3]
 ```
 
+Each authorization attempt gets a fresh SDK transient retry budget (`blobRetryMaxAttempts`).
+With the defaults, repeated `403 AuthorizationPermissionMismatch` responses alone stop
+after 3 attempts. If transient errors also occur, each of those attempts can send up to
+10 requests, for a total of up to 30 HTTP requests per operation before checksum retries.
+
 ### Configure cache socket timeouts
 Set these environment variables before the process first initializes the cache client.
 They apply to TCP cache sends and receives, including uploads.

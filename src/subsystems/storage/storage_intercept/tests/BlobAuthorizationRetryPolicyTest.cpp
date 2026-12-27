@@ -137,12 +137,13 @@ TEST(BlobAuthorizationRetryTest, PipelinePreservesTransientRetriesAndStopsOnDiff
 {
     auto transport = std::make_shared<ScriptedBlobTransport>(
         std::vector<ScriptedBlobTransport::Reply>{
-            {HttpStatusCode::InternalServerError, "", ""}, Denied(), {HttpStatusCode::NotFound, "", ""}});
+            {HttpStatusCode::InternalServerError, "", ""}, Denied(),
+            {HttpStatusCode::InternalServerError, "", ""}, {HttpStatusCode::NotFound, "", ""}});
     auto pipeline = MakePipeline(transport, 3, 1);
     Request request(HttpMethod::Get, Azure::Core::Url("https://account.blob.core.windows.net/container/blob"));
 
     EXPECT_EQ(pipeline.Send(request, Azure::Core::Context{})->GetStatusCode(), HttpStatusCode::NotFound);
-    EXPECT_EQ(transport->bodies.size(), 3u);
+    EXPECT_EQ(transport->sendCount, 4u);
 }
 
 TEST(BlobAuthorizationRetryTest, PipelineKeepsAttemptStateLocalToEachSend)

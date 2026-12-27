@@ -97,7 +97,6 @@ class SdkBlobClientTest : public TestBase
         {
             auto options = client.MakeClientOptions();
             options.Transport.Transport = transport;
-            options.Retry.MaxRetries = 0;
             client.m_mapServiceClients[""] = std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
                 "https://myacct.blob.core.windows.net", std::make_shared<TestBlobCredential>(), options);
         }
@@ -107,6 +106,7 @@ class SdkBlobClientTest : public TestBase
             ConfigureStaticAccount();
             OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobAccessToken, "");
             OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobUseAzureIdentitySDK, "true");
+            OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryMaxAttempts, "1");
             OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryBaseDelaySeconds, "0");
             OverrideConfig(StorageInterceptConstants::ConfigNameRemoteBlobChecksumEnabled, "false");
         }
@@ -219,8 +219,12 @@ TEST_F(SdkBlobClientTest, AuthorizationPolicy_ReadRecoversAndPreservesEof)
                 {status, "", status == HttpStatusCode::PartialContent ? "data" : ""}});
         InstallTransport(client, transport);
         char buffer[4] = {};
-        const auto count = client.ReadChunkSync("blob", buffer, sizeof(buffer), 0);
+        ssize_t count = -1;
+        testing::internal::CaptureStderr();
+        EXPECT_NO_THROW(count = client.ReadChunkSync("blob", buffer, sizeof(buffer), 0));
+        const auto errors = testing::internal::GetCapturedStderr();
 
+        EXPECT_EQ(errors.find("AuthorizationPermissionMismatch"), std::string::npos) << errors;
         EXPECT_EQ(count, status == HttpStatusCode::PartialContent ? 4 : 0);
         if (count == 4)
         {
@@ -351,6 +355,24 @@ TEST_F(SdkBlobClientTest, RetryOptions_IncludeThrottlingAndExistingTransientStat
                                                        HttpStatusCode::VariantAlsoNegotiates,
                                                        HttpStatusCode::InsufficientStorage};
     EXPECT_EQ(CallMakeClientOptions(client).Retry.StatusCodes, expectedStatusCodes);
+}
+//---------------------------------------------------------------------------------------------------------------------
+TEST_F(SdkBlobClientTest, RetryOptions_RetryThrottledContainerListing)
+{
+    ConfigureStaticAccount();
+    OverrideConfig(StorageInterceptConstants::ConfigNameAzBlobDynamicContainer, "true");
+    OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryMaxAttempts, "2");
+    OverrideConfig(StorageInterceptConstants::ConfigNameBlobRetryBaseDelaySeconds, "0");
+    SdkBlobClient client("");
+    auto transport = std::make_shared<ScriptedBlobTransport>(
+        std::vector<ScriptedBlobTransport::Reply>{{HttpStatusCode::TooManyRequests, "", ""},
+            {HttpStatusCode::Ok, "", "<EnumerationResults><Containers/><NextMarker/></EnumerationResults>"}});
+    InstallTransport(client, transport);
+    std::vector<DirectoryEntry> entries;
+
+    EXPECT_EQ(client.ReadDirectory("", "", entries), "");
+    EXPECT_TRUE(entries.empty());
+    EXPECT_EQ(transport->sendCount, 2u);
 }
 //---------------------------------------------------------------------------------------------------------------------
 TEST_F(SdkBlobClientTest, RetryOptions_UseConfiguredAttemptsAndDelays)
