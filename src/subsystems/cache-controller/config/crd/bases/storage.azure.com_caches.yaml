@@ -303,6 +303,10 @@ spec:
                       Eviction starts when cache utilization exceeds this value.
                     type: string
                 type: object
+              imageOverride:
+                description: Override the controller-managed cache server image with
+                  a custom image.
+                type: string
               infinibandResourceLimitCount:
                 default: 0
                 description: Infiniband resource limit count (set to 0 to disable

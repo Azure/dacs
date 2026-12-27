@@ -76,7 +76,7 @@ spec:
 {{- end }}
       containers:
       - name: cacheserver
-        image: {{ .Image }}
+        image: {{ toJSON .Image }}
         imagePullPolicy: {{ .ImagePullPolicy }}
         env:
         - name: CACHESERVER_THREADPOOL_SIZE
