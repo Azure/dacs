@@ -310,6 +310,54 @@ bool CacheManager::UpdateCacheInfo(const std::string& fileName, uint64_t fileSiz
     return true;
 }
 //---------------------------------------------------------------------------------------------------------------------
+bool CacheManager::RenewKVEntry(const string& fileName, uint64_t fileSize, uint32_t expirySeconds)
+{
+    const auto bucket = GetHashBucket(fileName);
+    lock_guard lock(m_vCacheInfoMapMutex[bucket]);
+    auto iter = m_vCacheInfoMap[bucket].find(fileName);
+    if (iter == m_vCacheInfoMap[bucket].end())
+        return false;
+
+    auto& info = iter->second;
+    if (info.m_status != CacheStatus::COMPLETED || info.m_fileSize != fileSize ||
+        !IsKVCacheEntry(info.m_metadata) || !info.m_groupId.empty())
+        return false;
+
+    const time_t expiry = GetExpiryTimeBucket(expirySeconds);
+    if (info.m_expiryTime != 0 && (expiry == 0 || expiry > info.m_expiryTime))
+    {
+        if (expiry != 0)
+            m_vCacheTTLMap[bucket][expiry].emplace_back(fileName);
+        info.m_expiryTime = expiry;
+    }
+    info.m_accessTimestamp = time(nullptr);
+    return true;
+}
+
+void CacheManager::DeleteExpired(size_t bucket, time_t now, uint64_t& bytes, int& count)
+{
+    lock_guard lock(m_vCacheInfoMapMutex[bucket]);
+    auto& deadlines = m_vCacheTTLMap[bucket];
+    auto& entries = m_vCacheInfoMap[bucket];
+    while (!deadlines.empty() && deadlines.begin()->first <= now)
+    {
+        const auto deadline = deadlines.begin();
+        for (const auto& name : deadline->second)
+        {
+            auto entry = entries.find(name);
+            // Renewal leaves the old index record behind. Never unlink a replacement.
+            if (entry == entries.end() || entry->second.m_status != CacheStatus::COMPLETED ||
+                entry->second.m_expiryTime != deadline->first)
+                continue;
+            DeleteFile(name);
+            bytes += entry->second.m_fileSize;
+            ++count;
+            entries.erase(entry);
+        }
+        deadlines.erase(deadline);
+    }
+}
+
 time_t CacheManager::GetExpiryTimeBucket(uint32_t cacheExpirySeconds) const
 {
     time_t expiryTimeBucket = 0;
@@ -690,24 +738,12 @@ void CacheManager::CacheCleanupWorker()
         // Get all the keys to be deleted
         vector<list<string>> filesToDelete(NUM_MAPS);
 
-        // Get all expired keys
+        uint64_t deleteFileSize = 0;
+        int numFilesDeleted = 0;
         time_t currentTime = time(NULL);
         for (size_t bucket = 0; bucket < static_cast<size_t>(NUM_MAPS); bucket++)
         {
-            lock_guard lock(m_vCacheInfoMapMutex[bucket]);
-            auto iter = m_vCacheTTLMap[bucket].begin();            
-            while (iter != m_vCacheTTLMap[bucket].end())
-            {
-                if (iter->first <= currentTime)
-                {
-                    filesToDelete[bucket].splice(filesToDelete[bucket].end(), iter->second);
-                    iter = m_vCacheTTLMap[bucket].erase(iter);
-                }
-                else
-                {
-                    break;
-                }
-            }
+            DeleteExpired(bucket, currentTime, deleteFileSize, numFilesDeleted);
         }
 
         // Now include all keys from the groupid map
@@ -728,10 +764,6 @@ void CacheManager::CacheCleanupWorker()
                 m_vCacheGroupIDMap[bucket].erase(iter);
             }
         }
-
-        // total size of files that will get deleted
-        uint64_t deleteFileSize = 0;
-        int numFilesDeleted = 0;
 
         // remove the keys from the main cache map
         for (size_t bucket = 0; bucket < static_cast<size_t>(NUM_MAPS); bucket++)
