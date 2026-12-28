@@ -433,7 +433,11 @@ bool UploadFile(IConnection& clientConnection,
                 return false;
             }
 
-            SET_RESULT(uploadResponse, eResponseCode, UploadResponse::FILE_EXISTS);
+            const bool renewed = !CacheManager::IsKVCacheEntry(uploadRequest.metadata()) ||
+                CacheManager::GetInstance().RenewKVEntry(uploadRequest.filename(),
+                    uploadRequest.filesize(), uploadRequest.expiryseconds());
+            SET_RESULT(uploadResponse, eResponseCode,
+                renewed ? UploadResponse::FILE_EXISTS : UploadResponse::INTERNAL_ERROR);
             return SendMessageToRemoteFinal(clientConnection, uploadResponse, requestid);
         }
 
@@ -488,6 +492,9 @@ bool UploadFile(IConnection& clientConnection,
             uploadRequest.metadata(), uploadRequest.expiryseconds(),
             uploadRequest.groupid(), tempFilename, &alreadyExists))
     {
+        if (alreadyExists && CacheManager::IsKVCacheEntry(uploadRequest.metadata()))
+            alreadyExists = CacheManager::GetInstance().RenewKVEntry(uploadRequest.filename(),
+                uploadRequest.filesize(), uploadRequest.expiryseconds());
         SET_RESULT(uploadResponse, eResponseCode,
             alreadyExists ? UploadResponse::FILE_EXISTS : UploadResponse::INTERNAL_ERROR);
         if (alreadyExists)

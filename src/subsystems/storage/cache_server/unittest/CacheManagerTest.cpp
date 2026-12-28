@@ -105,6 +105,36 @@ TEST_F(CacheManagerTest, PutAndGetCacheEntry)
     ValidateCacheEntry(fileName, fileSize, expiryTime, groupId);
 }
 //---------------------------------------------------------------------------------------------------------------------
+TEST_F(CacheManagerTest, DuplicateKVSurvivesOldExpiry)
+{
+    CacheManager manager;
+    manager.m_ttlWindowSizeSeconds = 1;
+    const std::string key = "duplicate-kv";
+    google::protobuf::Map<std::string, std::string> metadata;
+    metadata["dacs_kv"] = "1";
+    ASSERT_TRUE(manager.InitCacheInfo(key, true, 12));
+    const auto temp = GetCacheTempPath(key);
+    std::ofstream(temp, std::ios::binary) << "test-payload";
+    ASSERT_TRUE(manager.UpdateCacheInfo(key, 12, metadata, 5, "", temp));
+    const auto oldExpiry = manager.GetCacheInfo(key).m_expiryTime;
+    ASSERT_FALSE(manager.RenewKVEntry(key, 13, 60));
+    ASSERT_TRUE(manager.RenewKVEntry(key, 12, 60));
+    const auto expiry = manager.GetCacheInfo(key).m_expiryTime;
+    ASSERT_GT(expiry, oldExpiry);
+    ASSERT_TRUE(manager.RenewKVEntry(key, 12, 1));
+    uint64_t bytes = 0;
+    int count = 0;
+    manager.DeleteExpired(GetHashBucket(key), oldExpiry, bytes, count);
+    EXPECT_EQ(manager.GetCacheInfo(key).m_expiryTime, expiry);
+    EXPECT_TRUE(std::ifstream(GetCachePath(key)).good());
+    EXPECT_EQ(count, 0);
+    manager.DeleteExpired(GetHashBucket(key), expiry, bytes, count);
+    EXPECT_EQ(count, 1);
+    EXPECT_EQ(bytes, 12u);
+    EXPECT_FALSE(std::ifstream(GetCachePath(key)).good());
+    EXPECT_FALSE(manager.RenewKVEntry(key, 12, 60));
+}
+
 TEST_F(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval)
 {
     CacheManager cacheManager;

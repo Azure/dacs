@@ -38,6 +38,7 @@ class CacheManager
     DACS_FRIEND_TEST(CacheManagerTest, RembemberPendingGroupIdDeletionAfterSnapshotLoad);
     DACS_FRIEND_TEST(CacheManagerTest, TestParseTimeIntervalString);
     DACS_FRIEND_TEST(CacheManagerTest, CleanupWorkerStartsWithConfiguredInterval);
+    DACS_FRIEND_TEST(CacheManagerTest, DuplicateKVSurvivesOldExpiry);
     DACS_FRIEND_TEST(CacheManagerTest, TestEviction);
     DACS_FRIEND_TEST(CacheManagerTest, TestDynamicEviction);
     DACS_FRIEND_TEST(CacheManagerTest, EvictionUnregistersKVEntriesFromLocator);
@@ -165,10 +166,12 @@ class CacheManager
 
         // True if the entry has the KV client's "dacs_kv" upload tag and so has a locator entry.
         static bool IsKVCacheEntry(const ::google::protobuf::Map<std::string, std::string>& metadata);
+        bool RenewKVEntry(const std::string& fileName, uint64_t fileSize, uint32_t expirySeconds);
 
       private:
         CacheManager();
         ~CacheManager();
+        void DeleteExpired(size_t bucket, time_t now, uint64_t& bytes, int& count);
 
         // Calculate the bucketized expiry time given cache expiry seconds
         time_t GetExpiryTimeBucket(
