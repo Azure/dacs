@@ -7,16 +7,32 @@
       "type": "string",
       "pattern": "^$|^[a-zA-Z0-9][a-zA-Z0-9.:-]*(/[a-z0-9._-]+)*/?$",
       "description": "Optional host[:port]/prefix override, taking precedence in either mode. Empty follows global registry behavior. No URL scheme."
+    },
+    "pullPolicy": {
+      "type": "string",
+      "enum": ["Always", "IfNotPresent", "Never"]
     }
   },
   "properties": {
+    "mountPoint": {
+      "type": "string",
+      "pattern": "^/[A-Za-z0-9._/-]*$",
+      "not": {"pattern": "(^|/)\\.\\.(/|$)"},
+      "description": "Absolute host path for the cache mount. Only letters, digits, '.', '-', '_' and '/' are allowed, and '..' segments are rejected."
+    },
+    "priorityClassName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    },
     "nvmeRaidSetup": {
       "type": "object",
       "properties": {
         "image": {
           "type": "object",
           "properties": {
-            "registry": {"$ref": "#/definitions/imageRegistry"}
+            "registry": {"$ref": "#/definitions/imageRegistry"},
+            "pullPolicy": {"$ref": "#/definitions/pullPolicy"}
           }
         }
       }
@@ -27,7 +43,8 @@
         "image": {
           "type": "object",
           "properties": {
-            "registry": {"$ref": "#/definitions/imageRegistry"}
+            "registry": {"$ref": "#/definitions/imageRegistry"},
+            "pullPolicy": {"$ref": "#/definitions/pullPolicy"}
           }
         }
       }
@@ -95,7 +112,8 @@
         "image": {
           "type": "object",
           "properties": {
-            "registry": {"$ref": "#/definitions/imageRegistry"}
+            "registry": {"$ref": "#/definitions/imageRegistry"},
+            "pullPolicy": {"$ref": "#/definitions/pullPolicy"}
           }
         },
         "timeoutSeconds": {

@@ -93,7 +93,7 @@ image version as the rest of the deployment.
 | `name` | Base name for the DaemonSet and RBAC resources | `dacs-prereq` |
 | `nodeSelector` | Node selector for targeting NVMe nodes | `dacs.azure.com/processing-unit: cpu` |
 | `tolerations` | Tolerations for the DaemonSet | `[]` |
-| `mountPoint` | Mount point for the cache directory | `/var/lib/ssd/cacheserver` |
+| `mountPoint` | Absolute host path for the cache directory. Only letters, digits, `.`, `-`, `_`, and `/` are allowed; `..` segments are rejected. | `/var/lib/ssd/cacheserver` |
 | `priorityClassName` | Pod priority class | `system-node-critical` |
 | `updateStrategy.type` | DaemonSet update strategy | `RollingUpdate` |
 | `updateStrategy.rollingUpdate.maxUnavailable` | Max unavailable during updates | `"10%"` |

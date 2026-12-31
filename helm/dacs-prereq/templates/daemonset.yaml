@@ -38,7 +38,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- if .Values.priorityClassName }}
-      priorityClassName: {{ .Values.priorityClassName }}
+      priorityClassName: {{ .Values.priorityClassName | quote }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
@@ -52,7 +52,7 @@ spec:
       initContainers:
         - name: nvme-raid-setup
           image: {{ include "dacs-prereq.image" (dict "global" $global "image" .Values.nvmeRaidSetup.image "appVersion" .Chart.AppVersion) | quote }}
-          imagePullPolicy: {{ .Values.nvmeRaidSetup.image.pullPolicy }}
+          imagePullPolicy: {{ .Values.nvmeRaidSetup.image.pullPolicy | quote }}
           securityContext:
             privileged: true
           volumeMounts:
@@ -60,7 +60,7 @@ spec:
               mountPath: /dev
           env:
             - name: MOUNT_POINT
-              value: "{{ .Values.mountPoint }}"
+              value: {{ .Values.mountPoint | quote }}
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
@@ -166,7 +166,7 @@ spec:
       containers:
         - name: pause
           image: {{ include "dacs-prereq.image" (dict "global" $global "image" .Values.pauseContainer.image "appVersion" "") | quote }}
-          imagePullPolicy: {{ .Values.pauseContainer.image.pullPolicy }}
+          imagePullPolicy: {{ .Values.pauseContainer.image.pullPolicy | quote }}
           command:
             - sleep
             - infinity

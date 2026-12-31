@@ -58,10 +58,10 @@ spec:
                     - --pprof-bind-address=0
                     {{- end }}
                     {{- if .Values.manager.featureGates }}
-                    - --feature-gates={{ .Values.manager.featureGates }}
+                    - {{ printf "--feature-gates=%s" .Values.manager.featureGates | quote }}
                     {{- end }}
                     {{- range .Values.manager.extraArgs }}
-                    - {{ . }}
+                    - {{ . | quote }}
                     {{- end }}
                     {{- if .Values.webhook.enable }}
                     - --enable-webhooks=true
@@ -90,7 +90,7 @@ spec:
                     {{- toYaml .Values.manager.env | nindent 20 }}
                     {{- end }}
                   image: {{ include "dacs.image" (dict "global" $global "image" .Values.manager.image "appVersion" .Chart.AppVersion "legacyRegistry" true) | quote }}
-                  imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+                  imagePullPolicy: {{ .Values.manager.image.pullPolicy | quote }}
                   livenessProbe:
                     httpGet:
                         path: /healthz
@@ -144,7 +144,7 @@ spec:
               {{- end }}
             serviceAccountName: {{ include "dacs.serviceAccountName" . }}
             terminationGracePeriodSeconds: 10
-            priorityClassName: {{ .Values.manager.priorityClassName | default (include "dacs.priorityClassName" .) }}
+            priorityClassName: {{ .Values.manager.priorityClassName | default (include "dacs.priorityClassName" .) | quote }}
             {{- with .Values.manager.affinity }}
             affinity:
               {{- toYaml . | nindent 14 }}

@@ -95,7 +95,7 @@ spec:
       containers:
         - name: rollout-check
           image: {{ include "dacs-prereq.image" (dict "global" $global "image" .Values.rolloutCheck.image "appVersion" .Chart.AppVersion) | quote }}
-          imagePullPolicy: {{ .Values.rolloutCheck.image.pullPolicy }}
+          imagePullPolicy: {{ .Values.rolloutCheck.image.pullPolicy | quote }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
