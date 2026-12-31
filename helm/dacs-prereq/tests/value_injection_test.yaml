@@ -1,0 +1,70 @@
+# Copyright (c) Microsoft Corporation.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: prerequisite value validation
+templates:
+  - daemonset.yaml
+tests:
+  - it: renders a custom mount point as a single environment value
+    set:
+      mountPoint: /mnt/cache_1/dacs-v2.0
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].env[0]
+          value: {name: MOUNT_POINT, value: /mnt/cache_1/dacs-v2.0}
+      - lengthEqual:
+          path: spec.template.spec.initContainers[0].env
+          count: 5
+  - it: rejects a mount point that injects environment variables
+    set:
+      mountPoint: "/var/tmp/x\"\n            - name: BASH_ENV\n              value: \"$(id)"
+    asserts: &invalidMountPoint
+      - failedTemplate:
+          errorPattern: mountPoint
+  - it: rejects a relative mount point
+    set:
+      mountPoint: var/lib/ssd
+    asserts: *invalidMountPoint
+  - it: rejects a parent-directory mount point segment
+    set:
+      mountPoint: /var/lib/../../etc
+    asserts: *invalidMountPoint
+  - it: rejects shell metacharacters in the mount point
+    set:
+      mountPoint: /var/lib/$(id)
+    asserts: *invalidMountPoint
+  - it: rejects an injected priority class name
+    set:
+      priorityClassName: "x\n      hostNetwork: true"
+    asserts:
+      - failedTemplate:
+          errorPattern: priorityClassName
+  - it: rejects an unknown setup pull policy
+    set:
+      nvmeRaidSetup.image.pullPolicy: "Always\n          command: [sh]"
+    asserts:
+      - failedTemplate:
+          errorPattern: pullPolicy
+  - it: rejects an unknown pause pull policy
+    set:
+      pauseContainer.image.pullPolicy: Sometimes
+    asserts:
+      - failedTemplate:
+          errorPattern: pullPolicy
+  - it: rejects an unknown rollout-check pull policy
+    set:
+      rolloutCheck.image.pullPolicy: Sometimes
+    asserts:
+      - failedTemplate:
+          errorPattern: pullPolicy

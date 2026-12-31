@@ -1,0 +1,62 @@
+# Copyright (c) Microsoft Corporation.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: controller value validation
+templates:
+  - manager/manager.yaml
+tests:
+  - it: renders feature gates and extra arguments as single arguments
+    set:
+      manager.featureGates: "UseZeroCopy=true, UseZeroCopy=false"
+      manager.extraArgs:
+        - "--zap-log-level=debug\n                    securityContext: {privileged: true}"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--feature-gates=UseZeroCopy=true, UseZeroCopy=false"
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--zap-log-level=debug\n                    securityContext: {privileged: true}"
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.privileged
+  - it: rejects injected feature gates
+    set:
+      manager.featureGates: "UseZeroCopy=true\n                    - --metrics-bind-address=:1"
+    asserts:
+      - failedTemplate:
+          errorPattern: featureGates
+  - it: rejects an injected name prefix
+    set:
+      namePrefix: "dacs\n  namespace: default"
+    asserts:
+      - failedTemplate:
+          errorPattern: namePrefix
+  - it: rejects an injected controller priority class name
+    set:
+      manager.priorityClassName: "x\n            hostPID: true"
+    asserts:
+      - failedTemplate:
+          errorPattern: priorityClassName
+  - it: rejects a non-integer pprof port
+    set:
+      pprof.port: "8082\n                    - --leader-elect=false"
+    asserts:
+      - failedTemplate:
+          errorPattern: pprof
+  - it: rejects an unknown cleanup pull policy
+    set:
+      cleanup.image.pullPolicy: Sometimes
+    asserts:
+      - failedTemplate:
+          errorPattern: pullPolicy
